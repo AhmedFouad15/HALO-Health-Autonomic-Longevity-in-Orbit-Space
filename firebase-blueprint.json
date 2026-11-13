@@ -1,0 +1,347 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account metadata for an authenticated astronaut or flight surgeon.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "activeAstronautId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "preferredView": {
+          "type": "string",
+          "enum": ["astronaut", "command"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "astronaut"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "preferredView", "role", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized Earth Command Center administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "Spacecraft": {
+      "title": "Spacecraft",
+      "description": "Orbital or deep-space vessel tracked by HALO Command Center.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "missionCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "orbitType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shieldRating": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "activeCrewCount": {
+          "type": "integer"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "missionCode", "orbitType", "shieldRating", "activeCrewCount", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Astronaut": {
+      "title": "Astronaut",
+      "description": "Astronaut physiological telemetry, anatomical zone status, and mission readiness.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "astronautCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "spacecraftId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "loggedInToday": {
+          "type": "boolean"
+        },
+        "lastCheckInDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "healthScore": {
+          "type": "integer"
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["Focused", "Calm", "Elevated Strain", "Fatigued", "Recovering"]
+        },
+        "fatigue": {
+          "type": "integer"
+        },
+        "stress": {
+          "type": "integer"
+        },
+        "telemetry": {
+          "type": "object"
+        },
+        "zoneStatuses": {
+          "type": "object"
+        },
+        "vitalsTracking": {
+          "type": "object",
+          "description": "Daily morning vitals target time, streak counter, bonus steps, and points ledger."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "astronautCode", "name", "role", "spacecraftId", "ownerUid", "loggedInToday", "lastCheckInDate", "healthScore", "mood", "fatigue", "stress", "telemetry", "zoneStatuses", "createdAt", "updatedAt"]
+    },
+    "DailyChecklist": {
+      "title": "DailyChecklist",
+      "description": "Bryan Johnson Blueprint daily longevity protocol and subjective wellness check-in.",
+      "type": "object",
+      "properties": {
+        "astronautId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 16,
+          "pattern": "^[0-9\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["Focused", "Calm", "Elevated Strain", "Fatigued", "Recovering"]
+        },
+        "fatigue": {
+          "type": "integer"
+        },
+        "stress": {
+          "type": "integer"
+        },
+        "sorenessNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "habits": {
+          "type": "object"
+        },
+        "completedCount": {
+          "type": "integer"
+        },
+        "totalCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["astronautId", "dateKey", "ownerUid", "mood", "fatigue", "stress", "sorenessNote", "habits", "completedCount", "totalCount", "createdAt", "updatedAt"]
+    },
+    "MedicalReport": {
+      "title": "MedicalReport",
+      "description": "Chronological condition note, detected anomaly, resolution log, or Earth Command directive.",
+      "type": "object",
+      "properties": {
+        "astronautId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["anomaly_detected", "anomaly_resolved", "checklist_update", "soreness_report", "command_directive"]
+        },
+        "zoneId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved", "logged"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["astronautId", "authorUid", "authorName", "category", "zoneId", "title", "detail", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated user settings, role, and active astronaut binding."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authorized Earth Command Center administrators."
+    },
+    "/spacecrafts/{spacecraftId}": {
+      "schema": { "$ref": "#/entities/Spacecraft" },
+      "description": "Active orbital and deep-space spacecraft monitored by Earth Command Center."
+    },
+    "/astronauts/{astronautId}": {
+      "schema": { "$ref": "#/entities/Astronaut" },
+      "description": "Live astronaut biometric telemetry, anatomical status zones, and mood/readiness."
+    },
+    "/astronauts/{astronautId}/checklists/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyChecklist" },
+      "description": "Daily Bryan Johnson Blueprint anti-aging checklist and subjective check-in."
+    },
+    "/astronauts/{astronautId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/MedicalReport" },
+      "description": "Condition log, anomaly detections, resolutions, and ground surgeon directives."
+    }
+  }
+}

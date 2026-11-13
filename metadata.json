@@ -1,0 +1,6 @@
+{
+  "name": "HALO — Health & Autonomic Longevity in Orbit",
+  "description": "Astronaut health monitoring, Bryan Johnson Blueprint longevity protocol tracking, 3D anatomical telemetry hologram, and Earth Command Center powered by NASA countermeasures and Gemini AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

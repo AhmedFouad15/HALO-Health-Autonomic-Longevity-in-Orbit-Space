@@ -1,0 +1,335 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email is string && request.auth.token.email.lower() in ['af136965@gmail.com', 'aya.elshammy@gmail.com'])
+      );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'preferredView', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'activeAstronautId', 'preferredView', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.preferredView in ['astronaut', 'command']
+        && data.role in ['admin', 'astronaut']
+        && (!('activeAstronautId' in data) || isValidId(data.activeAstronautId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSpacecraft(data) {
+      return data.keys().hasAll(['id', 'name', 'missionCode', 'orbitType', 'shieldRating', 'activeCrewCount', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'missionCode', 'orbitType', 'shieldRating', 'activeCrewCount', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.missionCode is string && data.missionCode.size() >= 1 && data.missionCode.size() <= 40
+        && data.orbitType is string && data.orbitType.size() >= 1 && data.orbitType.size() <= 80
+        && data.shieldRating is string && data.shieldRating.size() >= 1 && data.shieldRating.size() <= 60
+        && data.activeCrewCount is int && data.activeCrewCount >= 0 && data.activeCrewCount <= 50
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVitalsTracking(vt) {
+      return vt is map
+        && vt.keys().hasAll([
+          'targetTime',
+          'points',
+          'streak',
+          'bonusSteps',
+          'lastSubmissionDate',
+          'lastSubmissionTime',
+          'lastOutcome',
+          'lastPointsDelta',
+          'lastPenaltyDate'
+        ])
+        && vt.keys().hasOnly([
+          'targetTime',
+          'points',
+          'streak',
+          'bonusSteps',
+          'lastSubmissionDate',
+          'lastSubmissionTime',
+          'lastOutcome',
+          'lastPointsDelta',
+          'lastPenaltyDate'
+        ])
+        && vt.targetTime is string && vt.targetTime.size() == 5 && vt.targetTime.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && vt.points is int && vt.points >= -10000 && vt.points <= 1000000
+        && vt.streak is int && vt.streak >= 0 && vt.streak <= 10000
+        && vt.bonusSteps is int && vt.bonusSteps >= 0 && vt.bonusSteps <= 5
+        && vt.lastSubmissionDate is string && vt.lastSubmissionDate.size() <= 16
+        && vt.lastSubmissionTime is string && vt.lastSubmissionTime.size() <= 16
+        && vt.lastOutcome in ['pending', 'on_time', 'delayed_1h', 'late', 'missed']
+        && vt.lastPointsDelta is int && vt.lastPointsDelta >= -10 && vt.lastPointsDelta <= 30
+        && vt.lastPenaltyDate is string && vt.lastPenaltyDate.size() <= 16;
+    }
+
+    function isValidAstronaut(data) {
+      return data.keys().hasAll(['id', 'astronautCode', 'name', 'role', 'spacecraftId', 'ownerUid', 'loggedInToday', 'lastCheckInDate', 'healthScore', 'mood', 'fatigue', 'stress', 'telemetry', 'zoneStatuses', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'astronautCode', 'name', 'role', 'spacecraftId', 'ownerUid', 'loggedInToday', 'lastCheckInDate', 'healthScore', 'mood', 'fatigue', 'stress', 'telemetry', 'zoneStatuses', 'vitalsTracking', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.astronautCode is string && data.astronautCode.size() >= 2 && data.astronautCode.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 80
+        && isValidId(data.spacecraftId)
+        && isValidId(data.ownerUid)
+        && data.loggedInToday is bool
+        && data.lastCheckInDate is string && data.lastCheckInDate.size() <= 32
+        && data.healthScore is int && data.healthScore >= 0 && data.healthScore <= 100
+        && data.mood in ['Focused', 'Calm', 'Elevated Strain', 'Fatigued', 'Recovering']
+        && data.fatigue is int && data.fatigue >= 1 && data.fatigue <= 10
+        && data.stress is int && data.stress >= 1 && data.stress <= 10
+        && data.telemetry is map && data.telemetry.keys().size() <= 20
+        && data.zoneStatuses is map && data.zoneStatuses.keys().size() <= 12
+        && (!('vitalsTracking' in data) || isValidVitalsTracking(data.vitalsTracking))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChecklist(data) {
+      return data.keys().hasAll(['astronautId', 'dateKey', 'ownerUid', 'mood', 'fatigue', 'stress', 'sorenessNote', 'habits', 'completedCount', 'totalCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['astronautId', 'dateKey', 'ownerUid', 'mood', 'fatigue', 'stress', 'sorenessNote', 'habits', 'completedCount', 'totalCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.astronautId)
+        && data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 && data.dateKey.matches('^[0-9\\-]+$')
+        && isValidId(data.ownerUid)
+        && data.mood in ['Focused', 'Calm', 'Elevated Strain', 'Fatigued', 'Recovering']
+        && data.fatigue is int && data.fatigue >= 1 && data.fatigue <= 10
+        && data.stress is int && data.stress >= 1 && data.stress <= 10
+        && data.sorenessNote is string && data.sorenessNote.size() <= 500
+        && data.habits is map && data.habits.keys().size() <= 20
+        && data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 20
+        && data.totalCount is int && data.totalCount >= 1 && data.totalCount <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['astronautId', 'authorUid', 'authorName', 'category', 'zoneId', 'title', 'detail', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['astronautId', 'authorUid', 'authorName', 'category', 'zoneId', 'title', 'detail', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.astronautId)
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.category in ['anomaly_detected', 'anomaly_resolved', 'checklist_update', 'soreness_report', 'command_directive']
+        && data.zoneId is string && data.zoneId.size() <= 64
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 1000
+        && data.status in ['open', 'resolved', 'logged']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && (incoming().role == 'astronaut' || isAdmin())
+        && (incoming().preferredView == 'astronaut' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().role == existing().role
+            && (incoming().preferredView == 'astronaut' || isAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeAstronautId', 'preferredView', 'updatedAt'])
+          ) ||
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeAstronautId', 'preferredView', 'role', 'updatedAt'])
+          )
+        );
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin() && resource.data.uid is string;
+      allow create: if isValidId(adminId)
+        && isVerifiedUser()
+        && isValidAdminRecord(incoming())
+        && incoming().uid == adminId
+        && incoming().createdAt == request.time
+        && (
+          (isOwner(adminId) && request.auth.token.email is string && request.auth.token.email.lower() in ['af136965@gmail.com', 'aya.elshammy@gmail.com']) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(adminId) && isAdmin() && adminId != request.auth.uid;
+    }
+
+    match /spacecrafts/{spacecraftId} {
+      allow get: if isVerifiedUser() && isValidId(spacecraftId);
+      allow list: if isVerifiedUser() && resource.data.activeCrewCount >= 0;
+      allow create: if isVerifiedUser()
+        && isValidId(spacecraftId)
+        && isValidSpacecraft(incoming())
+        && incoming().id == spacecraftId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(spacecraftId)
+        && isValidSpacecraft(incoming())
+        && (existing().createdByUid == request.auth.uid || isAdmin())
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['activeCrewCount', 'shieldRating', 'orbitType', 'updatedAt']);
+    }
+
+    match /astronauts/{astronautId} {
+      allow get: if isVerifiedUser() && isValidId(astronautId);
+      allow list: if isVerifiedUser() && resource.data.healthScore >= 0;
+      allow create: if isVerifiedUser()
+        && isValidId(astronautId)
+        && isValidAstronaut(incoming())
+        && incoming().id == astronautId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/spacecrafts/$(incoming().spacecraftId));
+      allow update: if isVerifiedUser()
+        && isValidId(astronautId)
+        && isValidAstronaut(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'loggedInToday',
+          'lastCheckInDate',
+          'healthScore',
+          'mood',
+          'fatigue',
+          'stress',
+          'telemetry',
+          'zoneStatuses',
+          'vitalsTracking',
+          'updatedAt'
+        ]);
+
+      match /checklists/{dateKey} {
+        allow get: if isVerifiedUser() && isValidId(astronautId) && isValidId(dateKey);
+        allow list: if isVerifiedUser() && resource.data.astronautId == astronautId;
+        allow create: if isVerifiedUser()
+          && isValidId(astronautId)
+          && isValidId(dateKey)
+          && isValidChecklist(incoming())
+          && incoming().astronautId == astronautId
+          && incoming().dateKey == dateKey
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            get(/databases/$(database)/documents/astronauts/$(astronautId)).data.ownerUid == request.auth.uid ||
+            isAdmin()
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(astronautId)
+          && isValidId(dateKey)
+          && isValidChecklist(incoming())
+          && incoming().astronautId == existing().astronautId
+          && incoming().dateKey == existing().dateKey
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (existing().ownerUid == request.auth.uid || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'mood',
+            'fatigue',
+            'stress',
+            'sorenessNote',
+            'habits',
+            'completedCount',
+            'totalCount',
+            'updatedAt'
+          ]);
+      }
+
+      match /reports/{reportId} {
+        allow get: if isVerifiedUser() && isValidId(astronautId) && isValidId(reportId);
+        allow list: if isVerifiedUser() && resource.data.astronautId == astronautId;
+        allow create: if isVerifiedUser()
+          && isValidId(astronautId)
+          && isValidId(reportId)
+          && isValidReport(incoming())
+          && incoming().astronautId == astronautId
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/astronauts/$(astronautId))
+          && (
+            get(/databases/$(database)/documents/astronauts/$(astronautId)).data.ownerUid == request.auth.uid ||
+            isAdmin()
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(astronautId)
+          && isValidId(reportId)
+          && isValidReport(incoming())
+          && existing().status != 'resolved'
+          && incoming().astronautId == existing().astronautId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            get(/databases/$(database)/documents/astronauts/$(astronautId)).data.ownerUid == request.auth.uid ||
+            isAdmin()
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'detail', 'updatedAt']);
+      }
+    }
+  }
+}
