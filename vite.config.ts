@@ -1,11 +1,19 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import dotenv from 'dotenv';
 import {defineConfig} from 'vite';
 
+dotenv.config();
+
 export default defineConfig(() => {
+  const demoModeVal = process.env.DEMO_MODE ?? process.env.VITE_DEMO_MODE ?? 'true';
   return {
     plugins: [react(), tailwindcss()],
+    define: {
+      'import.meta.env.DEMO_MODE': JSON.stringify(demoModeVal),
+      'import.meta.env.VITE_DEMO_MODE': JSON.stringify(demoModeVal),
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

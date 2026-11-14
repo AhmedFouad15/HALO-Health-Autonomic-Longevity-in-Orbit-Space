@@ -5,7 +5,11 @@ import { AuthGate } from './components/AuthGate';
 import { CommandCenterView } from './components/CommandCenterView';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { getTodayDateKey } from './data/seedFleet';
-import { auth } from './firebase';
+import { auth, isDemoModeEnabled } from './firebase';
+import {
+  getBackendConnectionState,
+  subscribeBackendConnectionState,
+} from './services/backendApi';
 import {
   ensureUserAndFleetSeeded,
   reconcileAstronautVitalsPenalty,
@@ -14,7 +18,10 @@ import {
   saveChecklistAndTelemetry,
   simulateMissedVitalsDay,
   simulateNextVitalsDay,
+  submitActisResult,
   submitCommandDirective,
+  submitEvaLog,
+  submitSymptomCheck,
   subscribeAstronauts,
   subscribeChecklist,
   subscribeReports,
@@ -23,13 +30,19 @@ import {
   updateVitalsTargetTime,
 } from './services/haloService';
 import {
-  AnatomicalZoneId,
   AstronautRecord,
+  BackendConnectionState,
   DailyChecklistRecord,
   MedicalReportRecord,
   SpacecraftRecord,
   WorkspaceView,
 } from './types/halo';
+
+const DEMO_USER = {
+  uid: 'demo-operator',
+  email: 'demo-operator@halo.space',
+  displayName: 'Flight Operator (Demo Mode)',
+} as unknown as User;
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -87,27 +100,45 @@ class AppErrorBoundary extends React.Component<
 }
 
 function AppContent() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const demoMode = isDemoModeEnabled();
+  const [authReady, setAuthReady] = useState<boolean>(demoMode);
+  const [user, setUser] = useState<User | null>(demoMode ? DEMO_USER : null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [backendConnection, setBackendConnection] = useState<BackendConnectionState>(() =>
+    getBackendConnectionState()
+  );
 
   const [activeView, setActiveView] = useState<WorkspaceView>('astronaut');
-  const [isAdmin, setIsAdmin] = useState<boolean>(false);
-  const [ownedAstronautId, setOwnedAstronautId] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean>(demoMode);
+  const [ownedAstronautId, setOwnedAstronautId] = useState<string | null>(
+    demoMode ? '1' : null
+  );
   const [spacecrafts, setSpacecrafts] = useState<SpacecraftRecord[]>([]);
   const [astronauts, setAstronauts] = useState<AstronautRecord[]>([]);
-  const [activeAstronautId, setActiveAstronautId] = useState<string>('ast-elena-vance');
+  const [activeAstronautId, setActiveAstronautId] = useState<string>(
+    demoMode ? '1' : 'ast-elena-vance'
+  );
   const [checklist, setChecklist] = useState<DailyChecklistRecord | null>(null);
   const [reports, setReports] = useState<MedicalReportRecord[]>([]);
 
   useEffect(() => {
+    if (!demoMode) return;
+    return subscribeBackendConnectionState(setBackendConnection);
+  }, [demoMode]);
+
+  useEffect(() => {
+    if (demoMode) {
+      setUser(DEMO_USER);
+      setAuthReady(true);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
     });
     return () => unsub();
-  }, []);
+  }, [demoMode]);
 
   useEffect(() => {
     if (!user) {
@@ -123,6 +154,13 @@ function AppContent() {
     let cancelled = false;
     let unsubSpacecrafts: (() => void) | null = null;
     let unsubAstronauts: (() => void) | null = null;
+
+    const handleSyncError = (err: Error) => {
+      if (cancelled) return;
+      if (!demoMode) {
+        setBootError(err.message);
+      }
+    };
 
     const init = async () => {
       setSeeding(true);
@@ -140,24 +178,14 @@ function AppContent() {
         setActiveAstronautId(initialAstId);
         setActiveView(adminFlag ? preferredView : 'astronaut');
 
-        unsubSpacecrafts = subscribeSpacecrafts(
-          (items) => {
-            if (!cancelled) setSpacecrafts(items);
-          },
-          (err) => {
-            if (!cancelled) setBootError(err.message);
-          }
-        );
-        unsubAstronauts = subscribeAstronauts(
-          (items) => {
-            if (!cancelled) setAstronauts(items);
-          },
-          (err) => {
-            if (!cancelled) setBootError(err.message);
-          }
-        );
+        unsubSpacecrafts = subscribeSpacecrafts((items) => {
+          if (!cancelled) setSpacecrafts(items);
+        }, handleSyncError);
+        unsubAstronauts = subscribeAstronauts((items) => {
+          if (!cancelled) setAstronauts(items);
+        }, handleSyncError);
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !demoMode) {
           setBootError(err instanceof Error ? err.message : 'Failed to synchronize mission data');
         }
       } finally {
@@ -172,7 +200,7 @@ function AppContent() {
       if (unsubSpacecrafts) unsubSpacecrafts();
       if (unsubAstronauts) unsubAstronauts();
     };
-  }, [user]);
+  }, [user, demoMode]);
 
   useEffect(() => {
     if (!user || !activeAstronautId || astronauts.length === 0) return;
@@ -188,19 +216,23 @@ function AppContent() {
       targetId,
       today,
       setChecklist,
-      (err) => setBootError(err.message)
+      (err) => {
+        if (!demoMode) setBootError(err.message);
+      }
     );
     const unsubReports = subscribeReports(
       targetId,
       setReports,
-      (err) => setBootError(err.message)
+      (err) => {
+        if (!demoMode) setBootError(err.message);
+      }
     );
 
     return () => {
       unsubChecklist();
       unsubReports();
     };
-  }, [user, activeAstronautId, astronauts.length]);
+  }, [user, activeAstronautId, astronauts.length, demoMode]);
 
   const activeAstronaut =
     astronauts.find((a) => a.id === activeAstronautId) ?? astronauts[0] ?? null;
@@ -231,7 +263,7 @@ function AppContent() {
     return <AuthGate />;
   }
 
-  if (bootError) {
+  if (bootError && !demoMode) {
     return (
       <div className="min-h-screen halo-canvas-bg text-[#1E2433] flex items-center justify-center p-6">
         <div className="max-w-lg w-full retro-window overflow-hidden">
@@ -266,7 +298,16 @@ function AppContent() {
 
   if (seeding || !activeAstronaut) {
     return (
-      <div className="min-h-screen halo-canvas-bg text-[#1E2433] flex items-center justify-center p-6">
+      <div className="min-h-screen halo-canvas-bg text-[#1E2433] flex flex-col items-center justify-center p-6 gap-3">
+        {backendConnection.status === 'unreachable' && (
+          <div
+            role="alert"
+            className="retro-window max-w-lg w-full px-4 py-3 bg-[#FECDD3] text-xs font-bold text-[#9F1239]"
+          >
+            ✖ BACKEND UNREACHABLE — {backendConnection.message || 'Cannot connect to SQLite API'}.
+            Retrying automatically every 5s...
+          </div>
+        )}
         <div className="retro-window px-6 py-4 text-sm font-mono">
           Synchronizing orbital fleet &amp; Oura telemetry...
         </div>
@@ -283,7 +324,10 @@ function AppContent() {
         activeSpacecraft={effectiveView === 'astronaut' ? activeSpacecraft : null}
         userEmail={user.email}
         isAdmin={isAdmin}
-        onSignOut={() => void signOut(auth)}
+        onSignOut={() => {
+          if (!demoMode) void signOut(auth);
+        }}
+        backendConnection={demoMode ? backendConnection : undefined}
       />
 
       {effectiveView === 'astronaut' ? (
@@ -322,12 +366,14 @@ function AppContent() {
               user,
             });
           }}
-          onReportSoreness={async (zoneId, level, note) => {
+          onReportSoreness={async (zoneId, level, note, bodyPartId, sorenessScore) => {
             await reportZoneSoreness({
               astronaut: activeAstronaut,
               user,
               zoneId,
               sorenessLevel: level,
+              sorenessScore,
+              bodyPartId,
               note,
               habits: checklist?.habits ?? {},
             });
@@ -348,6 +394,27 @@ function AppContent() {
               user,
               scenario,
               habits: checklist?.habits ?? {},
+            });
+          }}
+          onSubmitSymptom={async ({ symptomKey, severity, bodyPartId }) => {
+            await submitSymptomCheck({
+              astronautId: activeAstronaut.id,
+              symptomKey,
+              severity,
+              bodyPartId,
+            });
+          }}
+          onSubmitActis={async (dDimerNgMl) => {
+            await submitActisResult({
+              astronautId: activeAstronaut.id,
+              dDimerNgMl,
+            });
+          }}
+          onSubmitEva={async (startTimeIso, endTimeIso) => {
+            await submitEvaLog({
+              astronautId: activeAstronaut.id,
+              startTimeIso,
+              endTimeIso,
             });
           }}
         />

@@ -13,7 +13,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, isDemoModeEnabled, OperationType } from '../firebase';
 import { BLUEPRINT_HABITS, NASA_ZONE_PROTOCOLS } from '../data/nasaProtocols';
 import {
   buildNominalZones,
@@ -26,6 +26,8 @@ import {
   AstronautMood,
   AstronautRecord,
   AstronautTelemetry,
+  BackendBodyPartId,
+  BackendConditionMatch,
   DailyChecklistRecord,
   MedicalReportRecord,
   SpacecraftRecord,
@@ -43,6 +45,205 @@ import {
   normalizeTargetTime,
   normalizeVitalsTracking,
 } from '../utils/vitalsStreak';
+import {
+  createPoller,
+  mapBackendReportToRecord,
+  mapChecklistRowToRecord,
+  mapFleetSpacecraftToRecord,
+  mapIdToNumber,
+  mapIdToString,
+  mapMirrorToAstronautRecord,
+  mapMoodToNumber,
+  mapSorenessSeverityToLevel,
+  runSimulationScenario,
+  SimulationScenarioType,
+  ZONE_TO_BODY_PARTS,
+} from './backendAdapter';
+import {
+  fetchAstronautMirror,
+  fetchFleet,
+  postAstronautActis,
+  postAstronautChecklist,
+  postAstronautDirective,
+  postAstronautEva,
+  postAstronautSymptom,
+  postBodyPartReport,
+  RawAstronautMirrorPayload,
+} from './backendApi';
+
+// ============================================================================
+// LOCAL STORAGE HELPERS FOR DEMO MODE (VITALS STREAK & HABITS — NO FIRESTORE)
+// ============================================================================
+
+const memoryStorageFallback = new Map<string, string>();
+
+function readLocalStorage(key: string): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(key);
+    }
+  } catch {
+    // fallback to memory
+  }
+  return memoryStorageFallback.get(key) ?? null;
+}
+
+function writeLocalStorage(key: string, value: string): void {
+  memoryStorageFallback.set(key, value);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getVitalsStorageKey(astronautId: string | number): string {
+  return `halo_demo_vitals_${mapIdToString(astronautId)}`;
+}
+
+function getHabitsStorageKey(astronautId: string | number, dateKey: string): string {
+  return `halo_demo_habits_${mapIdToString(astronautId)}_${dateKey}`;
+}
+
+export function getLocalVitalsTracking(astronautId: string | number): VitalsTracking {
+  const raw = readLocalStorage(getVitalsStorageKey(astronautId));
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<VitalsTracking>;
+      return sanitizeVitalsTracking(normalizeVitalsTracking(parsed));
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  return sanitizeVitalsTracking(normalizeVitalsTracking(undefined));
+}
+
+export function saveLocalVitalsTracking(
+  astronautId: string | number,
+  tracking: VitalsTracking
+): VitalsTracking {
+  const clean = sanitizeVitalsTracking(tracking);
+  writeLocalStorage(getVitalsStorageKey(astronautId), JSON.stringify(clean));
+  return clean;
+}
+
+export function getLocalChecklistState(
+  astronautId: string | number,
+  dateKey: string
+): { habits: Record<string, boolean>; sorenessNote: string } {
+  const raw = readLocalStorage(getHabitsStorageKey(astronautId, dateKey));
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        habits?: Record<string, boolean>;
+        sorenessNote?: string;
+      };
+      return {
+        habits: parsed.habits && typeof parsed.habits === 'object' ? parsed.habits : {},
+        sorenessNote: typeof parsed.sorenessNote === 'string' ? parsed.sorenessNote : '',
+      };
+    } catch {
+      // ignore
+    }
+  }
+  return { habits: {}, sorenessNote: '' };
+}
+
+export function saveLocalChecklistState(
+  astronautId: string | number,
+  dateKey: string,
+  state: { habits: Record<string, boolean>; sorenessNote: string }
+): void {
+  writeLocalStorage(getHabitsStorageKey(astronautId, dateKey), JSON.stringify(state));
+}
+
+// ============================================================================
+// DEMO MODE LIVE CACHE & SUBSCRIPTION COORDINATOR
+// ============================================================================
+
+const demoSpacecraftsListeners = new Set<(items: SpacecraftRecord[]) => void>();
+const demoAstronautsListeners = new Set<(items: AstronautRecord[]) => void>();
+const demoChecklistListeners = new Map<string, Set<(item: DailyChecklistRecord | null) => void>>();
+const demoReportsListeners = new Map<string, Set<(items: MedicalReportRecord[]) => void>>();
+
+let cachedDemoSpacecrafts: SpacecraftRecord[] = [];
+const cachedDemoMirrors = new Map<number, RawAstronautMirrorPayload>();
+
+function buildAstronautWithLocalVitals(mirror: RawAstronautMirrorPayload): AstronautRecord {
+  const base = mapMirrorToAstronautRecord(mirror, 'demo-operator');
+  return {
+    ...base,
+    vitalsTracking: getLocalVitalsTracking(base.id),
+  };
+}
+
+function buildChecklistWithLocalHabits(mirror: RawAstronautMirrorPayload): DailyChecklistRecord | null {
+  const astIdStr = mapIdToString(mirror.status.astronaut.id);
+  const row = mirror.status.todayChecklist;
+  if (!row) return null;
+  const local = getLocalChecklistState(astIdStr, row.date);
+  return mapChecklistRowToRecord(astIdStr, row, local.habits, local.sorenessNote);
+}
+
+function notifyDemoAstronautsListeners() {
+  const list: AstronautRecord[] = [];
+  const sortedIds = Array.from(cachedDemoMirrors.keys()).sort((a, b) => a - b);
+  for (const id of sortedIds) {
+    const m = cachedDemoMirrors.get(id);
+    if (m) {
+      list.push(buildAstronautWithLocalVitals(m));
+    }
+  }
+  demoAstronautsListeners.forEach((cb) => cb(list));
+}
+
+function notifyDemoMirrorListenersForAstronaut(mirror: RawAstronautMirrorPayload) {
+  const astIdStr = mapIdToString(mirror.status.astronaut.id);
+  const astroName = mirror.status.astronaut.name;
+
+  const chkSet = demoChecklistListeners.get(astIdStr);
+  if (chkSet && chkSet.size > 0) {
+    const chkRecord = buildChecklistWithLocalHabits(mirror);
+    chkSet.forEach((cb) => cb(chkRecord));
+  }
+
+  const repSet = demoReportsListeners.get(astIdStr);
+  if (repSet && repSet.size > 0) {
+    const reports = (mirror.reports || []).map((r) => mapBackendReportToRecord(r, astroName));
+    repSet.forEach((cb) => cb(reports));
+  }
+}
+
+export async function refreshDemoAstronaut(astronautId: string | number): Promise<void> {
+  if (!isDemoModeEnabled()) return;
+  const numId = mapIdToNumber(astronautId);
+  const mirror = await fetchAstronautMirror(numId);
+  cachedDemoMirrors.set(numId, mirror);
+  notifyDemoAstronautsListeners();
+  notifyDemoMirrorListenersForAstronaut(mirror);
+}
+
+export async function refreshAllDemoData(): Promise<void> {
+  if (!isDemoModeEnabled()) return;
+  const [fleet, ...mirrors] = await Promise.all([
+    fetchFleet(),
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((id) => fetchAstronautMirror(id)),
+  ]);
+  cachedDemoSpacecrafts = (fleet.spacecraft || []).map(mapFleetSpacecraftToRecord);
+  demoSpacecraftsListeners.forEach((cb) => cb(cachedDemoSpacecrafts));
+
+  for (const m of mirrors) {
+    cachedDemoMirrors.set(m.status.astronaut.id, m);
+    notifyDemoMirrorListenersForAstronaut(m);
+  }
+  notifyDemoAstronautsListeners();
+}
+
+// ============================================================================
+// SHARED VALIDATION & LEGACY FIRESTORE SCORE HELPER
+// ============================================================================
 
 function sanitizeVitalsTracking(vt: VitalsTracking): VitalsTracking {
   const validOutcomes: VitalsOutcome[] = ['pending', 'on_time', 'delayed_1h', 'late', 'missed'];
@@ -115,6 +316,15 @@ export async function ensureUserAndFleetSeeded(user: User): Promise<{
   preferredView: WorkspaceView;
   isAdmin: boolean;
 }> {
+  if (isDemoModeEnabled()) {
+    return {
+      activeAstronautId: '1',
+      ownedAstronautId: '1',
+      preferredView: 'astronaut',
+      isAdmin: true,
+    };
+  }
+
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const adminRef = doc(db, 'admins', user.uid);
@@ -357,7 +567,6 @@ export async function ensureUserAndFleetSeeded(user: User): Promise<{
     const existingAstronauts = astSnap.docs.map((d) => d.data() as AstronautRecord);
 
     if (isAdmin) {
-      // Ensure core fleet astronauts exist even if a normal astronaut signed in first
       const seedAstronauts = buildSeedAstronauts(user.uid);
       const missingSeeds = seedAstronauts.filter(
         (seed) => !existingAstronauts.some((a) => a.id === seed.id)
@@ -489,6 +698,26 @@ export function subscribeSpacecrafts(
   onUpdate: (items: SpacecraftRecord[]) => void,
   onError?: (err: Error) => void
 ): () => void {
+  if (isDemoModeEnabled()) {
+    demoSpacecraftsListeners.add(onUpdate);
+    if (cachedDemoSpacecrafts.length > 0) {
+      onUpdate(cachedDemoSpacecrafts);
+    }
+    const stopPoller = createPoller(
+      async () => {
+        const fleet = await fetchFleet();
+        cachedDemoSpacecrafts = (fleet.spacecraft || []).map(mapFleetSpacecraftToRecord);
+        demoSpacecraftsListeners.forEach((cb) => cb(cachedDemoSpacecrafts));
+      },
+      5000,
+      onError
+    );
+    return () => {
+      demoSpacecraftsListeners.delete(onUpdate);
+      stopPoller();
+    };
+  }
+
   const path = 'spacecrafts';
   const q = query(collection(db, path), where('activeCrewCount', '>=', 0));
   return onSnapshot(
@@ -512,6 +741,31 @@ export function subscribeAstronauts(
   onUpdate: (items: AstronautRecord[]) => void,
   onError?: (err: Error) => void
 ): () => void {
+  if (isDemoModeEnabled()) {
+    demoAstronautsListeners.add(onUpdate);
+    if (cachedDemoMirrors.size > 0) {
+      notifyDemoAstronautsListeners();
+    }
+    const stopPoller = createPoller(
+      async () => {
+        const mirrors = await Promise.all(
+          [1, 2, 3, 4, 5, 6, 7, 8].map((id) => fetchAstronautMirror(id))
+        );
+        for (const m of mirrors) {
+          cachedDemoMirrors.set(m.status.astronaut.id, m);
+          notifyDemoMirrorListenersForAstronaut(m);
+        }
+        notifyDemoAstronautsListeners();
+      },
+      5000,
+      onError
+    );
+    return () => {
+      demoAstronautsListeners.delete(onUpdate);
+      stopPoller();
+    };
+  }
+
   const path = 'astronauts';
   const q = query(collection(db, path), where('healthScore', '>=', 0));
   return onSnapshot(
@@ -537,6 +791,34 @@ export function subscribeChecklist(
   onUpdate: (item: DailyChecklistRecord | null) => void,
   onError?: (err: Error) => void
 ): () => void {
+  if (isDemoModeEnabled()) {
+    const astIdStr = mapIdToString(mapIdToNumber(astronautId));
+    let set = demoChecklistListeners.get(astIdStr);
+    if (!set) {
+      set = new Set();
+      demoChecklistListeners.set(astIdStr, set);
+    }
+    set.add(onUpdate);
+
+    const existingMirror = cachedDemoMirrors.get(mapIdToNumber(astronautId));
+    if (existingMirror) {
+      onUpdate(buildChecklistWithLocalHabits(existingMirror));
+    }
+
+    const stopPoller = createPoller(
+      async () => {
+        await refreshDemoAstronaut(astIdStr);
+      },
+      5000,
+      onError
+    );
+
+    return () => {
+      set?.delete(onUpdate);
+      stopPoller();
+    };
+  }
+
   const path = `astronauts/${astronautId}/checklists/${dateKey}`;
   return onSnapshot(
     doc(db, 'astronauts', astronautId, 'checklists', dateKey),
@@ -563,6 +845,28 @@ export function subscribeReports(
   onUpdate: (items: MedicalReportRecord[]) => void,
   onError?: (err: Error) => void
 ): () => void {
+  if (isDemoModeEnabled()) {
+    const astIdStr = mapIdToString(mapIdToNumber(astronautId));
+    let set = demoReportsListeners.get(astIdStr);
+    if (!set) {
+      set = new Set();
+      demoReportsListeners.set(astIdStr, set);
+    }
+    set.add(onUpdate);
+
+    const existingMirror = cachedDemoMirrors.get(mapIdToNumber(astronautId));
+    if (existingMirror) {
+      const reports = (existingMirror.reports || []).map((r) =>
+        mapBackendReportToRecord(r, existingMirror.status.astronaut.name)
+      );
+      onUpdate(reports);
+    }
+
+    return () => {
+      set?.delete(onUpdate);
+    };
+  }
+
   const path = `astronauts/${astronautId}/reports`;
   const q = query(
     collection(db, 'astronauts', astronautId, 'reports'),
@@ -618,6 +922,8 @@ export async function saveChecklistAndTelemetry(params: {
   fatigue: number;
   stress: number;
   sorenessNote: string;
+  exerciseMinutes?: number | null;
+  fluidIntakeL?: number | null;
   logReportNote?: boolean;
   submitVitals?: boolean;
   targetTime?: string;
@@ -630,15 +936,71 @@ export async function saveChecklistAndTelemetry(params: {
     fatigue,
     stress,
     sorenessNote,
+    exerciseMinutes,
+    fluidIntakeL,
     logReportNote,
     submitVitals,
     targetTime,
   } = params;
-  const dateKey = getTodayDateKey();
+  const dateKey =
+    (astronaut.currentUtcDate ? astronaut.currentUtcDate.slice(0, 10) : '') || getTodayDateKey();
   const completedCount = BLUEPRINT_HABITS.filter((h) => Boolean(habits[h.id])).length;
   const clampedFatigue = clampInt(fatigue, 1, 10);
   const clampedStress = clampInt(stress, 1, 10);
   const cleanNote = clampString(sorenessNote, 500);
+
+  if (isDemoModeEnabled()) {
+    const numId = mapIdToNumber(astronaut.id);
+    const existingMirror = cachedDemoMirrors.get(numId);
+    const anchorDate =
+      existingMirror?.status?.todayChecklist?.date ||
+      existingMirror?.status?.mission?.latestRingTimestamp?.slice(0, 10) ||
+      dateKey;
+
+    saveLocalChecklistState(astronaut.id, anchorDate, {
+      habits,
+      sorenessNote: cleanNote,
+    });
+
+    let vitalsResult: SaveChecklistResult | null = null;
+
+    if (submitVitals) {
+      const moodNum = mapMoodToNumber(mood);
+      const exVal =
+        exerciseMinutes !== undefined
+          ? exerciseMinutes
+          : astronaut.telemetry.exerciseMinutes ?? 60;
+      const fluidVal =
+        fluidIntakeL !== undefined
+          ? fluidIntakeL
+          : astronaut.telemetry.fluidIntakeL ?? 2.4;
+
+      await postAstronautChecklist(numId, {
+        mood: moodNum,
+        fatigue: clampedFatigue,
+        stress: clampedStress,
+        exercise_minutes: exVal,
+        fluid_intake_l: fluidVal,
+      });
+
+      const baseTracking = getLocalVitalsTracking(astronaut.id);
+      const withTarget = targetTime
+        ? { ...baseTracking, targetTime: normalizeTargetTime(targetTime) }
+        : baseTracking;
+      const submission = applyDailyVitalsSubmission(withTarget);
+      const cleanTracking = saveLocalVitalsTracking(astronaut.id, submission.tracking);
+      vitalsResult = {
+        awardedNow: submission.awardedNow,
+        outcome: submission.outcome,
+        pointsDelta: submission.pointsDelta,
+        points: cleanTracking.points,
+        streak: cleanTracking.streak,
+      };
+    }
+
+    await refreshDemoAstronaut(astronaut.id);
+    return vitalsResult;
+  }
 
   const newHealthScore = computeHealthScore(
     astronaut.telemetry,
@@ -758,6 +1120,18 @@ export async function updateVitalsTargetTime(params: {
   targetTime: string;
 }): Promise<void> {
   const { astronaut, targetTime } = params;
+
+  if (isDemoModeEnabled()) {
+    const base = getLocalVitalsTracking(astronaut.id);
+    const { tracking } = evaluateMissedDays(base);
+    saveLocalVitalsTracking(astronaut.id, {
+      ...tracking,
+      targetTime: normalizeTargetTime(targetTime),
+    });
+    notifyDemoAstronautsListeners();
+    return;
+  }
+
   const { tracking } = evaluateMissedDays(astronaut.vitalsTracking);
   const nextTracking = sanitizeVitalsTracking({
     ...tracking,
@@ -777,6 +1151,15 @@ export async function updateVitalsTargetTime(params: {
 export async function reconcileAstronautVitalsPenalty(
   astronaut: AstronautRecord
 ): Promise<boolean> {
+  if (isDemoModeEnabled()) {
+    const base = getLocalVitalsTracking(astronaut.id);
+    const { tracking, penalizedNow } = evaluateMissedDays(base);
+    if (!penalizedNow) return false;
+    saveLocalVitalsTracking(astronaut.id, tracking);
+    notifyDemoAstronautsListeners();
+    return true;
+  }
+
   const { tracking, penalizedNow } = evaluateMissedDays(astronaut.vitalsTracking);
   if (!penalizedNow) return false;
 
@@ -797,6 +1180,15 @@ export async function simulateMissedVitalsDay(params: {
   user: User;
 }): Promise<void> {
   const { astronaut, user } = params;
+
+  if (isDemoModeEnabled()) {
+    const base = getLocalVitalsTracking(astronaut.id);
+    const nextTracking = applySimulatedMissedDay(base);
+    saveLocalVitalsTracking(astronaut.id, nextTracking);
+    notifyDemoAstronautsListeners();
+    return;
+  }
+
   const nextTracking = sanitizeVitalsTracking(
     applySimulatedMissedDay(astronaut.vitalsTracking)
   );
@@ -834,6 +1226,15 @@ export async function simulateNextVitalsDay(params: {
   user: User;
 }): Promise<{ missed: boolean }> {
   const { astronaut, user } = params;
+
+  if (isDemoModeEnabled()) {
+    const base = getLocalVitalsTracking(astronaut.id);
+    const { tracking, missed } = applySimulatedNextDay(base);
+    saveLocalVitalsTracking(astronaut.id, tracking);
+    notifyDemoAstronautsListeners();
+    return { missed };
+  }
+
   const { tracking, missed } = applySimulatedNextDay(astronaut.vitalsTracking);
   const nextTracking = sanitizeVitalsTracking(tracking);
 
@@ -873,24 +1274,64 @@ export async function reportZoneSoreness(params: {
   astronaut: AstronautRecord;
   user: User;
   zoneId: AnatomicalZoneId;
-  sorenessLevel: 'caution' | 'critical';
+  sorenessLevel: 'caution' | 'critical' | 'nominal';
+  sorenessScore?: number;
+  bodyPartId?: BackendBodyPartId;
   note: string;
   habits: Record<string, boolean>;
 }): Promise<void> {
-  const { astronaut, user, zoneId, sorenessLevel, note, habits } = params;
+  const {
+    astronaut,
+    user,
+    zoneId,
+    sorenessLevel,
+    sorenessScore,
+    bodyPartId,
+    note,
+    habits,
+  } = params;
+
+  if (isDemoModeEnabled()) {
+    const numId = mapIdToNumber(astronaut.id);
+    const targetPart: BackendBodyPartId =
+      bodyPartId || ZONE_TO_BODY_PARTS[zoneId]?.[0] || 'chest';
+    const numericLevel =
+      typeof sorenessScore === 'number' && !Number.isNaN(sorenessScore)
+        ? clampInt(sorenessScore, 0, 10)
+        : mapSorenessSeverityToLevel(sorenessLevel);
+
+    await postBodyPartReport(numId, {
+      body_part_id: targetPart,
+      soreness_level: numericLevel,
+      note: clampString(note, 220),
+    });
+
+    await refreshDemoAstronaut(astronaut.id);
+    return;
+  }
+
   const protocol = NASA_ZONE_PROTOCOLS[zoneId];
+  const effectiveSeverity = sorenessLevel === 'nominal' ? 'nominal' : sorenessLevel;
   const reason = clampString(
-    note || `Astronaut reported ${sorenessLevel === 'critical' ? 'acute pain' : 'soreness'} in ${protocol.label}.`,
+    note ||
+      `Astronaut reported ${effectiveSeverity === 'critical' ? 'acute pain' : 'soreness'} in ${protocol.label}.`,
     220
   );
 
   const nextZones: Record<AnatomicalZoneId, ZoneStatus> = {
     ...astronaut.zoneStatuses,
     [zoneId]: {
-      severity: sorenessLevel,
+      severity: effectiveSeverity,
       reason,
-      sorenessReported: true,
-      sorenessScore: sorenessLevel === 'critical' ? 8 : 5,
+      sorenessReported: effectiveSeverity !== 'nominal',
+      sorenessScore:
+        typeof sorenessScore === 'number'
+          ? sorenessScore
+          : effectiveSeverity === 'critical'
+            ? 8
+            : effectiveSeverity === 'caution'
+              ? 5
+              : 0,
       updatedAtIso: new Date().toISOString(),
     },
   };
@@ -923,9 +1364,9 @@ export async function reportZoneSoreness(params: {
       authorName: clampString(astronaut.name, 100),
       category: 'soreness_report',
       zoneId,
-      title: `${protocol.label}: ${sorenessLevel === 'critical' ? 'Acute Pain Flagged' : 'Soreness Logged'}`,
+      title: `${protocol.label}: ${effectiveSeverity === 'critical' ? 'Acute Pain Flagged' : 'Soreness Logged'}`,
       detail: reason,
-      status: 'open',
+      status: effectiveSeverity === 'nominal' ? 'resolved' : 'open',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -943,6 +1384,27 @@ export async function resolveZoneAnomaly(params: {
   actorName: string;
 }): Promise<void> {
   const { astronaut, user, zoneId, habits, resolutionNote, actorName } = params;
+
+  if (isDemoModeEnabled()) {
+    const numId = mapIdToNumber(astronaut.id);
+    const zoneParts = ZONE_TO_BODY_PARTS[zoneId] || [];
+    const zoneStatus = astronaut.zoneStatuses[zoneId];
+    const sorenessParts = (zoneStatus?.parts || [])
+      .filter((p) => p.reasons.some((r) => r.toLowerCase().includes('manual soreness')))
+      .map((p) => p.id);
+
+    const targets = sorenessParts.length > 0 ? sorenessParts : zoneParts.slice(0, 1);
+    for (const partId of targets) {
+      await postBodyPartReport(numId, {
+        body_part_id: partId,
+        soreness_level: 0,
+        note: clampString(resolutionNote || `Cleared soreness on ${partId}`, 220),
+      });
+    }
+    await refreshDemoAstronaut(astronaut.id);
+    return;
+  }
+
   const protocol = NASA_ZONE_PROTOCOLS[zoneId];
   const nominal = buildNominalZones()[zoneId];
 
@@ -978,7 +1440,10 @@ export async function resolveZoneAnomaly(params: {
       category: 'anomaly_resolved',
       zoneId,
       title: `${protocol.label}: Countermeasure Complete`,
-      detail: clampString(resolutionNote || 'NASA countermeasure completed; telemetry returned to nominal.', 900),
+      detail: clampString(
+        resolutionNote || 'NASA countermeasure completed; telemetry returned to nominal.',
+        900
+      ),
       status: 'resolved',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -991,10 +1456,21 @@ export async function resolveZoneAnomaly(params: {
 export async function triggerTelemetryScenario(params: {
   astronaut: AstronautRecord;
   user: User;
-  scenario: 'solar_spike' | 'sans_fluid' | 'cardio_strain' | 'restore_nominal';
+  scenario: SimulationScenarioType;
   habits: Record<string, boolean>;
 }): Promise<void> {
   const { astronaut, user, scenario, habits } = params;
+
+  if (isDemoModeEnabled()) {
+    const result = await runSimulationScenario(astronaut.id, scenario);
+    if (result.resetDemo) {
+      await refreshAllDemoData();
+    } else {
+      await refreshDemoAstronaut(astronaut.id);
+    }
+    return;
+  }
+
   let nextTelemetry = { ...astronaut.telemetry };
   let nextZones = { ...astronaut.zoneStatuses };
   let reportTitle = '';
@@ -1012,37 +1488,39 @@ export async function triggerTelemetryScenario(params: {
     };
     nextZones.abdominal_metabolic = {
       severity: 'critical',
-      reason: 'Solar Particle Event spike (2.85 mSv/day) — retreat to shielded storm bay & deploy antioxidants',
+      reason:
+        'Solar Particle Event spike (2.85 mSv/day) — retreat to shielded storm bay & deploy antioxidants',
     };
     reportZone = 'abdominal_metabolic';
     reportTitle = 'Simulated Solar Particle Event (2.85 mSv/day)';
     reportDetail =
       'Spacecraft dosimetry crossed critical threshold. Immediate storm-shelter relocation and Blueprint radioprotective antioxidants advised.';
-  } else if (scenario === 'sans_fluid') {
+  } else if (scenario === 'sans_fluid' || scenario === 'cabin_co2_rise') {
     nextTelemetry = {
       ...nextTelemetry,
-      cabinCo2MmHg: 2.9,
+      cabinCo2MmHg: 4.35,
       sleepScore: Math.max(62, nextTelemetry.sleepScore - 14),
     };
     nextZones.cranial_ocular = {
       severity: 'caution',
-      reason: 'Elevated cabin CO2 (2.9 mmHg) + microgravity cephalad fluid shift (SANS alert)',
+      reason: 'Elevated cabin CO2 (4.35 mmHg) — inspect CDRA scrubber and cabin ventilation',
     };
     reportZone = 'cranial_ocular';
-    reportTitle = 'SANS Cephalad Fluid Shift & CO2 Alert';
+    reportTitle = 'Cabin CO2 Rise (>4.0 mmHg) Alert';
     reportDetail =
-      'OCT optic disc monitoring flagged elevated intracranial pressure with cabin CO2 rise. Execute LBNP session and verify CDRA scrubber.';
+      'Habitat CO2 partial pressure exceeded 4.0 mmHg warning threshold. Verify CDRA scrubber bed and air circulation.';
   } else if (scenario === 'cardio_strain') {
     nextTelemetry = {
       ...nextTelemetry,
-      heartRateBpm: 94,
-      restingHrBpm: nextTelemetry.restingHrBpm + 9,
-      hrvMs: Math.max(36, nextTelemetry.hrvMs - 22),
+      heartRateBpm: 104,
+      restingHrBpm: 104,
+      hrvMs: 26,
       readinessScore: Math.max(54, nextTelemetry.readinessScore - 18),
     };
     nextZones.cardiopulmonary = {
       severity: 'critical',
-      reason: 'Oura Ring HRV dropped >25% with elevated RHR (+9 bpm) — autonomic overload detected',
+      reason:
+        'Oura Ring HRV dropped to 26 ms with elevated RHR (104 bpm) — autonomic overload detected',
     };
     reportZone = 'cardiopulmonary';
     reportTitle = 'Autonomic Cardiac Strain Detected by Oura Ring';
@@ -1114,12 +1592,27 @@ export async function submitCommandDirective(params: {
   zoneId?: string;
 }): Promise<void> {
   const { astronautId, user, title, detail, zoneId = 'all' } = params;
+
+  if (isDemoModeEnabled()) {
+    const numId = mapIdToNumber(astronautId);
+    await postAstronautDirective(numId, {
+      title: clampString(title, 140),
+      detail: clampString(detail, 1000),
+      zone_id: zoneId,
+    });
+    await refreshDemoAstronaut(astronautId);
+    return;
+  }
+
   const repId = `rep-cmd-${Date.now()}`;
   try {
     await setDoc(doc(db, 'astronauts', astronautId, 'reports', repId), {
       astronautId,
       authorUid: user.uid,
-      authorName: clampString(user.displayName ? `Flight Surgeon (${user.displayName})` : 'Earth Flight Surgeon', 100),
+      authorName: clampString(
+        user.displayName ? `Flight Surgeon (${user.displayName})` : 'Earth Flight Surgeon',
+        100
+      ),
       category: 'command_directive',
       zoneId,
       title: clampString(title, 140),
@@ -1131,4 +1624,56 @@ export async function submitCommandDirective(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `astronauts/${astronautId}/reports/${repId}`);
   }
+}
+
+// ============================================================================
+// CLINICAL ENDPOINT ACTIONS FOR ASTRONAUT VIEW (SYMPTOMS, ACTIS, EVA)
+// ============================================================================
+
+export async function submitSymptomCheck(params: {
+  astronautId: string | number;
+  symptomKey: string;
+  severity: number;
+  bodyPartId?: BackendBodyPartId | null;
+}): Promise<BackendConditionMatch[]> {
+  const numId = mapIdToNumber(params.astronautId);
+  const res = await postAstronautSymptom(numId, {
+    symptom_key: params.symptomKey.trim(),
+    severity: clampInt(params.severity, 1, 10),
+    body_part_id: params.bodyPartId || null,
+  });
+  await refreshDemoAstronaut(numId);
+  return res.matchedConditions;
+}
+
+export async function submitActisResult(params: {
+  astronautId: string | number;
+  dDimerNgMl: number;
+}): Promise<{
+  d_dimer_ng_ml: number;
+  matchedConditions: BackendConditionMatch[];
+}> {
+  const numId = mapIdToNumber(params.astronautId);
+  const res = await postAstronautActis(numId, {
+    d_dimer_ng_ml: Number(params.dDimerNgMl),
+  });
+  await refreshDemoAstronaut(numId);
+  return {
+    d_dimer_ng_ml: res.d_dimer_ng_ml,
+    matchedConditions: res.matchedConditions,
+  };
+}
+
+export async function submitEvaLog(params: {
+  astronautId: string | number;
+  startTimeIso: string;
+  endTimeIso: string;
+}): Promise<{ start_time: string; end_time: string }> {
+  const numId = mapIdToNumber(params.astronautId);
+  const res = await postAstronautEva(numId, {
+    start_time: params.startTimeIso,
+    end_time: params.endTimeIso,
+  });
+  await refreshDemoAstronaut(numId);
+  return res.eva;
 }
