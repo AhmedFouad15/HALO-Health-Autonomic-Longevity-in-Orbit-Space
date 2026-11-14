@@ -4,11 +4,15 @@ import path from 'node:path';
 import {
   fetchAstronautMirror,
   fetchCrew,
+  fetchFleet,
+  fetchSpacecraftDetail,
   getBackendConnectionState,
   postResetDemo,
 } from '../src/services/backendApi';
 import {
+  mapFleetSpacecraftToRecord,
   mapMirrorToAstronautRecord,
+  pollSingleAstronaut,
   runSimulationScenario,
 } from '../src/services/backendAdapter';
 import {
@@ -17,10 +21,12 @@ import {
   resolveZoneAnomaly,
   saveChecklistAndTelemetry,
   submitActisResult,
+  submitCommandDirective,
   submitEvaLog,
   submitSymptomCheck,
 } from '../src/services/haloService';
-import { AnatomicalZoneId } from '../src/types/halo';
+import { isDemoModeEnabled } from '../src/firebase';
+import { AnatomicalZoneId, AstronautRecord, MedicalReportRecord } from '../src/types/halo';
 import { User } from 'firebase/auth';
 
 process.env.DEMO_MODE = 'true';
@@ -152,15 +158,15 @@ async function runLiveVerification() {
     );
 
     // -------------------------------------------------------------------------
-    // (b) MARCUS (ID 2): brain highlighted with behavioral_circadian_strain
+    // (b) MARCUS (ID 2): brain highlighted RED with behavioral_circadian_strain
     // -------------------------------------------------------------------------
-    console.log('--- [TEST (b)] Marcus (ID 2) — Brain & Behavioral Circadian Strain ---');
+    console.log('--- [TEST (b)] Marcus (ID 2) — Brain RED & Behavioral Circadian Strain ---');
     const marcusMirror = await fetchAstronautMirror(2);
     const marcus = mapMirrorToAstronautRecord(marcusMirror);
 
     const marcusBrain = marcus.bodyParts?.find((p) => p.id === 'brain');
-    assert.equal(marcusBrain?.status, 'yellow');
-    assert.equal(marcus.zoneStatuses.cranial_ocular.severity, 'caution');
+    assert.equal(marcusBrain?.status, 'red');
+    assert.equal(marcus.zoneStatuses.cranial_ocular.severity, 'critical');
 
     const strainCond = marcus.zoneStatuses.cranial_ocular.conditions?.find(
       (c) => c.conditionId === 'behavioral_circadian_strain'
@@ -258,7 +264,7 @@ async function runLiveVerification() {
         // Verify expected colors on every click (1, 2, and 3)
         if (scenario === 'cabin_co2_rise') {
           assert.equal(afterSim.zoneStatuses.cranial_ocular.severity, 'caution');
-          assert.equal(afterSim.zoneStatuses.cardiopulmonary.severity, 'caution');
+          assert.equal(afterSim.zoneStatuses.cardiopulmonary.severity, 'nominal');
           assert.equal(afterSim.zoneStatuses.upper_limbs.severity, 'nominal');
           assert.equal(afterSim.zoneStatuses.lower_limbs.severity, 'nominal');
         } else if (scenario === 'solar_spike') {
@@ -268,6 +274,12 @@ async function runLiveVerification() {
         } else if (scenario === 'cardio_strain') {
           assert.equal(afterSim.zoneStatuses.cardiopulmonary.severity, 'critical');
           assert.equal(afterSim.zoneStatuses.cranial_ocular.severity, 'critical');
+          assert.equal(afterSim.zoneStatuses.cervical_spine.severity, 'caution');
+          assert.equal(afterSim.zoneStatuses.lumbar_pelvis.severity, 'caution');
+          const neckPart = afterSim.bodyParts?.find((p) => p.id === 'neck');
+          const lowerBackPart = afterSim.bodyParts?.find((p) => p.id === 'lower_back');
+          assert.equal(neckPart?.status, 'yellow', 'neck must be yellow (secondary), not red, during cardio_strain');
+          assert.equal(lowerBackPart?.status, 'yellow', 'lower_back must be yellow (secondary), not red, during cardio_strain');
         }
 
         console.log(
@@ -347,6 +359,157 @@ async function runLiveVerification() {
     );
 
     // Reset database back to clean today seed after action tests
+    await postResetDemo();
+
+    // -------------------------------------------------------------------------
+    // (f) COMMAND CENTER & PART 3 VERIFICATION CHECKS
+    // -------------------------------------------------------------------------
+    console.log('\n--- [COMMAND CENTER & PART 3 VERIFICATION] Fleet, Drill-Down, Mirror, Directives & Mark Resolved ---');
+
+    // 1. Fleet view (GET /api/fleet): Spacecraft 2 shows cabin CO2; Spacecraft 1 does not
+    const fleetData = await fetchFleet();
+    assert.equal(fleetData.totalSpacecraft, 2);
+    const scRecords = fleetData.spacecraft.map(mapFleetSpacecraftToRecord);
+    const sc1 = scRecords.find((s) => s.id === '1')!;
+    const sc2 = scRecords.find((s) => s.id === '2')!;
+    assert.ok(sc1 && sc2);
+    assert.equal(sc1.spacecraftConditions?.length, 0, 'Spacecraft 1 must have 0 spacecraft-level conditions');
+    assert.equal(sc2.spacecraftConditions?.length, 1, 'Spacecraft 2 must have 1 spacecraft-level condition');
+    assert.equal(sc2.spacecraftConditions?.[0].conditionId, 'cabin_co2_hypercapnia');
+    assert.equal(sc1.orbitType, 'N/A', 'Unmeasured spacecraft metadata must show N/A');
+    assert.equal(sc1.shieldRating, 'N/A', 'Unmeasured spacecraft metadata must show N/A');
+    console.log(
+      `  1. Fleet View (GET /api/fleet): SC1 (${sc1.name}) conditions=${sc1.spacecraftConditions?.length}, Avg=${sc1.averageScore}%, LoggedIn=${sc1.loggedInToday}/${sc1.activeCrewCount} | SC2 (${sc2.name}) conditions=[${sc2.spacecraftConditions?.map((c) => c.conditionId).join(', ')}], Avg=${sc2.averageScore}%, Alerts=Red:${sc2.activeAlertCounts?.red}/Yel:${sc2.activeAlertCounts?.yellow}`
+    );
+
+    // 2. Spacecraft Drill-Down (GET /api/spacecraft/2)
+    const sc2Detail = await fetchSpacecraftDetail(2);
+    assert.equal(sc2Detail.crewRoster.length, 4);
+    assert.deepEqual(
+      sc2Detail.crewRoster.map((r) => r.id),
+      [5, 6, 7, 8]
+    );
+    console.log(
+      `  2. Spacecraft 2 Drill-Down (GET /api/spacecraft/2): Crew Roster = ${sc2Detail.crewRoster.map((r) => `#${r.id} ${r.name} (${r.ringId}, score=${r.score}%, worst=${r.worstBodyPartStatus})`).join(' | ')}`
+    );
+
+    // 3. Mirror of Kenji (ID 5) equals his own Astronaut View screen & soreness report propagates within 5s poll
+    const kenjiAstronautScreen = mapMirrorToAstronautRecord(await fetchAstronautMirror(5));
+    const mirrorState: {
+      astronaut: AstronautRecord | null;
+      reports: MedicalReportRecord[];
+    } = {
+      astronaut: null,
+      reports: [],
+    };
+    const stopKenjiMirrorPoller = pollSingleAstronaut(
+      5,
+      ({ astronaut, reports }) => {
+        mirrorState.astronaut = astronaut;
+        mirrorState.reports = reports;
+      },
+      undefined,
+      1000 // 1s poll in test to verify <10s live update
+    );
+
+    await sleep(300);
+    assert.ok(mirrorState.astronaut, 'Command Center mirror poller must populate Kenji');
+    assert.equal(mirrorState.astronaut.healthScore, kenjiAstronautScreen.healthScore);
+    assert.equal(
+      formatPartSummary(mirrorState.astronaut.bodyParts),
+      formatPartSummary(kenjiAstronautScreen.bodyParts)
+    );
+    assert.equal(
+      formatZoneSummary(mirrorState.astronaut.zoneStatuses),
+      formatZoneSummary(kenjiAstronautScreen.zoneStatuses)
+    );
+
+    // Post soreness on Astronaut Screen -> verify it appears in Command Center mirror within 2 seconds (<10s)
+    await reportZoneSoreness({
+      astronaut: kenjiAstronautScreen,
+      user: DEMO_USER,
+      zoneId: 'upper_limbs',
+      sorenessLevel: 'caution',
+      sorenessScore: 5,
+      bodyPartId: 'right_shoulder',
+      note: 'Right shoulder stiffness during mirror sync test',
+      habits: {},
+    });
+    await sleep(1300);
+    stopKenjiMirrorPoller();
+    assert.equal(
+      mirrorState.astronaut.zoneStatuses.upper_limbs.severity,
+      'caution',
+      'Soreness posted on astronaut screen must appear in Command Center mirror on next poll'
+    );
+    assert.ok(
+      mirrorState.reports.some(
+        (r) =>
+          r.detail.includes('Right shoulder stiffness during mirror sync test') ||
+          r.title.includes('right_shoulder')
+      ),
+      'New soreness report must appear in Command Center mirror report feed'
+    );
+    console.log(
+      `  3. Kenji Mirror Sync: Astronaut View == Command Mirror (score=${mirrorState.astronaut.healthScore}) & right_shoulder soreness propagated to Command Mirror in <2s (upper_limbs=${mirrorState.astronaut.zoneStatuses.upper_limbs.severity}, newest report="${mirrorState.reports[0]?.title}")`
+    );
+
+    // 4. "Mark Resolved" Rule: Sensor-driven alert vs Soreness-driven alert
+    const sensorResolveRes = await resolveZoneAnomaly({
+      astronaut: mirrorState.astronaut,
+      user: DEMO_USER,
+      zoneId: 'cranial_ocular', // sensor/condition-driven (HRV/CO2), NOT manual soreness
+      habits: {},
+      resolutionNote: 'Operator clicked Mark Resolved on sensor alert',
+      actorName: 'Earth Flight Surgeon',
+    });
+    assert.equal(sensorResolveRes.resolved, false);
+    assert.ok(
+      sensorResolveRes.message.includes('Sensor-driven alert'),
+      'Sensor-driven alert must return clear message that it resolves when readings return to green'
+    );
+
+    const sorenessResolveRes = await resolveZoneAnomaly({
+      astronaut: mirrorState.astronaut,
+      user: DEMO_USER,
+      zoneId: 'upper_limbs', // soreness-driven (right_shoulder=5/10)
+      habits: {},
+      resolutionNote: 'Operator cleared right_shoulder soreness',
+      actorName: 'Earth Flight Surgeon',
+    });
+    assert.equal(sorenessResolveRes.resolved, true);
+    const kenjiAfterClear = mapMirrorToAstronautRecord(await fetchAstronautMirror(5));
+    assert.equal(kenjiAfterClear.zoneStatuses.upper_limbs.severity, 'nominal');
+    console.log(
+      `  4. Mark Resolved Rule: Sensor-driven -> resolved=${sensorResolveRes.resolved} ("${sensorResolveRes.message}") | Soreness-driven -> resolved=${sorenessResolveRes.resolved} (upper_limbs=${kenjiAfterClear.zoneStatuses.upper_limbs.severity})`
+    );
+
+    // 5. "Send Earth Ground Directive" (POST /api/astronaut/:id/directive)
+    await submitCommandDirective({
+      astronautId: '5',
+      user: DEMO_USER,
+      title: 'Perform Jugular Ultrasound',
+      detail: 'Execute onboard ultrasound protocol to evaluate elevated D-dimer (820 ng/mL).',
+      zoneId: 'lower_limbs',
+    });
+    const kenjiAfterDirective = await fetchAstronautMirror(5);
+    const latestRep = kenjiAfterDirective.reports[0];
+    assert.ok(
+      latestRep.message.startsWith('Earth directive:'),
+      `Expected latest report to start with "Earth directive:", got "${latestRep.message}"`
+    );
+    console.log(
+      `  5. Earth Ground Directive (POST /api/astronaut/5/directive): logged in mirror as "${latestRep.message}"`
+    );
+
+    // 6. DEMO_MODE=false check
+    process.env.DEMO_MODE = 'false';
+    assert.equal(isDemoModeEnabled(), false, 'When DEMO_MODE=false, isDemoModeEnabled() must be false');
+    process.env.DEMO_MODE = 'true';
+    assert.equal(isDemoModeEnabled(), true);
+    console.log('  6. DEMO_MODE=false toggle verified (preserves original Firebase AuthGate path).');
+
+    // Reset database back to clean today seed before backend-down test
     await postResetDemo();
 
     // -------------------------------------------------------------------------

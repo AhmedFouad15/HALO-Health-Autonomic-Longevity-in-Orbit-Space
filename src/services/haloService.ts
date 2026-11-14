@@ -1375,6 +1375,11 @@ export async function reportZoneSoreness(params: {
   }
 }
 
+export interface ResolveAnomalyResult {
+  resolved: boolean;
+  message: string;
+}
+
 export async function resolveZoneAnomaly(params: {
   astronaut: AstronautRecord;
   user: User;
@@ -1382,17 +1387,25 @@ export async function resolveZoneAnomaly(params: {
   habits: Record<string, boolean>;
   resolutionNote: string;
   actorName: string;
-}): Promise<void> {
+}): Promise<ResolveAnomalyResult> {
   const { astronaut, user, zoneId, habits, resolutionNote, actorName } = params;
 
   if (isDemoModeEnabled()) {
     const numId = mapIdToNumber(astronaut.id);
-    const zoneParts = ZONE_TO_BODY_PARTS[zoneId] || [];
     const zoneStatus = astronaut.zoneStatuses[zoneId];
     const sorenessParts = (zoneStatus?.parts || [])
       .filter((p) => p.reasons.some((r) => r.toLowerCase().includes('manual soreness')))
       .map((p) => p.id);
 
+    if (sorenessParts.length === 0 && !zoneStatus?.sorenessReported) {
+      return {
+        resolved: false,
+        message:
+          'Sensor-driven alert: resolves automatically when telemetry readings return to green.',
+      };
+    }
+
+    const zoneParts = ZONE_TO_BODY_PARTS[zoneId] || [];
     const targets = sorenessParts.length > 0 ? sorenessParts : zoneParts.slice(0, 1);
     for (const partId of targets) {
       await postBodyPartReport(numId, {
@@ -1402,7 +1415,10 @@ export async function resolveZoneAnomaly(params: {
       });
     }
     await refreshDemoAstronaut(astronaut.id);
-    return;
+    return {
+      resolved: true,
+      message: `Cleared manual soreness (0/10) on ${targets.join(', ')}.`,
+    };
   }
 
   const protocol = NASA_ZONE_PROTOCOLS[zoneId];
@@ -1451,6 +1467,10 @@ export async function resolveZoneAnomaly(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `astronauts/${astronaut.id}/reports/${repId}`);
   }
+  return {
+    resolved: true,
+    message: 'Countermeasure complete; zone returned to nominal.',
+  };
 }
 
 export async function triggerTelemetryScenario(params: {

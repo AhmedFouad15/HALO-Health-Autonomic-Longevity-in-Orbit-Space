@@ -90,16 +90,40 @@ export interface RawFleetSpacecraftSummary {
   id: number;
   name: string;
   missionStartDate: string;
-  missionDay: number;
+  missionDay?: number;
   crewCount: number;
-  loggedInCount: number;
-  notLoggedInCount: number;
-  worstStatus: BackendColorStatus;
+  loggedInToday?: number;
+  loggedInCount?: number;
+  notLoggedInCount?: number;
+  averageScore?: number;
+  activeAlertCounts?: {
+    yellow: number;
+    red: number;
+    total: number;
+  };
+  worstStatus?: BackendColorStatus;
   spacecraftConditions: BackendConditionMatch[];
+}
+
+export interface RawSpacecraftRosterItem {
+  id: number;
+  name: string;
+  ringId: string;
+  spacecraftId: number;
+  loggedInToday: boolean;
+  score: number;
+  worstBodyPartStatus: BackendColorStatus;
+}
+
+export interface RawSpacecraftDetailPayload extends RawFleetSpacecraftSummary {
+  crewRoster: RawSpacecraftRosterItem[];
 }
 
 export interface RawFleetPayload {
   totalSpacecraft: number;
+  totalCrew?: number;
+  totalLoggedInToday?: number;
+  fleetAverageScore?: number;
   spacecraft: RawFleetSpacecraftSummary[];
 }
 
@@ -267,6 +291,17 @@ export async function requestBackend<T>(
 
 export function fetchFleet(customFetch?: typeof fetch): Promise<RawFleetPayload> {
   return requestBackend<RawFleetPayload>('/api/fleet', {}, customFetch);
+}
+
+export function fetchSpacecraftDetail(
+  spacecraftId: string | number,
+  customFetch?: typeof fetch
+): Promise<RawSpacecraftDetailPayload> {
+  return requestBackend<RawSpacecraftDetailPayload>(
+    `/api/spacecraft/${encodeURIComponent(String(spacecraftId))}`,
+    {},
+    customFetch
+  );
 }
 
 export function fetchCrew(

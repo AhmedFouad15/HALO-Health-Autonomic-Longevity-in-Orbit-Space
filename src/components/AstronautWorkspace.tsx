@@ -99,7 +99,10 @@ interface AstronautWorkspaceProps {
     bodyPartId?: BackendBodyPartId,
     sorenessScore?: number
   ) => Promise<void>;
-  onResolveAnomaly: (zoneId: AnatomicalZoneId, note: string) => Promise<void>;
+  onResolveAnomaly: (
+    zoneId: AnatomicalZoneId,
+    note: string
+  ) => Promise<{ resolved: boolean; message: string } | void>;
   onTriggerScenario: (scenario: SimulationScenarioType) => Promise<void>;
   onSubmitSymptom?: (payload: {
     symptomKey: string;

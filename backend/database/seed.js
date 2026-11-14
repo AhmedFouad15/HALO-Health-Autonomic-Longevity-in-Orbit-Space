@@ -286,7 +286,7 @@ function seedDatabase() {
         let sleepEff = astro.baseEff + randBetween(-3.0, 2.5);
 
         if (isSleepDeprivedWindow) {
-          sleepHours = randBetween(5.1, 5.9);
+          sleepHours = daysAgo < 3 ? randBetween(5.0, 5.2) : randBetween(5.1, 5.9);
           deepPct = randBetween(10.2, 13.5);
           remPct = randBetween(13.2, 17.5);
           sleepEff = randBetween(76.0, 82.5);

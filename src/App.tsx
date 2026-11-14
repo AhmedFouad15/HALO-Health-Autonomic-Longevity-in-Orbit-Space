@@ -379,7 +379,7 @@ function AppContent() {
             });
           }}
           onResolveAnomaly={async (zoneId, note) => {
-            await resolveZoneAnomaly({
+            return await resolveZoneAnomaly({
               astronaut: activeAstronaut,
               user,
               zoneId,
@@ -425,7 +425,7 @@ function AppContent() {
           currentUserUid={user.uid}
           isAdmin={isAdmin}
           onResolveAnomaly={async (ast, zoneId, habits, note) => {
-            await resolveZoneAnomaly({
+            return await resolveZoneAnomaly({
               astronaut: ast,
               user,
               zoneId,
@@ -451,6 +451,14 @@ function AppContent() {
               sorenessLevel: level,
               note,
               habits,
+            });
+          }}
+          onTriggerScenario={async (ast, scenario) => {
+            await triggerTelemetryScenario({
+              astronaut: ast,
+              user,
+              scenario,
+              habits: {},
             });
           }}
         />

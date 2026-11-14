@@ -68,9 +68,9 @@ console.log(
   '  PASS [01/09]: Elena (ID 1) and Liam (ID 4) have score 100, penalty 0, cap null, and 0 non-green body parts.'
 );
 
-// 2. Marcus (ID 2 - Sleep-deprived): brain is yellow or red, and capApplied must be null (since uncapped < 75)
+// 2. Marcus (ID 2 - Sleep-deprived): brain is red (< 5.5h sleep), and capApplied must be null (since uncapped <= 75)
 const sleepBrainStatus = bodyStatusesByAstro[2].brain.status;
-assert.ok(sleepBrainStatus === 'yellow' || sleepBrainStatus === 'red');
+assert.equal(sleepBrainStatus, 'red', 'Expected Marcus brain to be red due to < 5.5h sleep');
 assert.equal(
   scoresByAstro[2].capApplied,
   null,
@@ -114,17 +114,17 @@ console.log(
   `  PASS [05/09]: Sofia (ID 6) has ${sofiaNonGreen.length} non-green parts (left_shoulder='red') and score=${scoresByAstro[6].score} (< 100, ${scoresByAstro[6].capApplied}).`
 );
 
-// 6. Mateo (ID 7 - Low exercise deconditioning + cabin_co2): must have legs or heart yellow, and score < 100
-assert.ok(
-  bodyStatusesByAstro[7].legs.status === 'yellow' ||
-    bodyStatusesByAstro[7].heart.status === 'yellow',
-  'Expected Mateo to have legs or heart yellow'
+// 6. Mateo (ID 7 - Low exercise deconditioning + cabin_co2): must have only legs, heart, and head yellow (3 non-green parts), and score < 100
+const mateoNonGreen = Object.values(bodyStatusesByAstro[7]).filter(
+  (p) => p.status !== 'green'
 );
 assert.equal(bodyStatusesByAstro[7].legs.status, 'yellow');
 assert.equal(bodyStatusesByAstro[7].heart.status, 'yellow');
+assert.equal(bodyStatusesByAstro[7].head.status, 'yellow');
+assert.equal(mateoNonGreen.length, 3, 'Expected Mateo to have only 3 yellow parts (head, heart, legs)');
 assert.ok(scoresByAstro[7].score < 100);
 console.log(
-  `  PASS [06/09]: Mateo (ID 7) has legs='${bodyStatusesByAstro[7].legs.status}', heart='${bodyStatusesByAstro[7].heart.status}', and score=${scoresByAstro[7].score}.`
+  `  PASS [06/09]: Mateo (ID 7) has legs='${bodyStatusesByAstro[7].legs.status}', heart='${bodyStatusesByAstro[7].heart.status}', head='${bodyStatusesByAstro[7].head.status}' (${mateoNonGreen.length} non-green parts), and score=${scoresByAstro[7].score}.`
 );
 
 // 7. Chloe (ID 8) and EVERY Spacecraft 2 astronaut (IDs 5, 6, 7, 8) must show head yellow or worse

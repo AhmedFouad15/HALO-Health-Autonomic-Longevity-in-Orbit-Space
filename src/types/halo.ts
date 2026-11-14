@@ -107,6 +107,13 @@ export interface SpacecraftRecord {
   activeCrewCount: number;
   createdByUid: string;
   missionStartDate?: string;
+  loggedInToday?: number;
+  averageScore?: number;
+  activeAlertCounts?: {
+    yellow: number;
+    red: number;
+    total: number;
+  };
   spacecraftConditions?: BackendConditionMatch[];
 }
 

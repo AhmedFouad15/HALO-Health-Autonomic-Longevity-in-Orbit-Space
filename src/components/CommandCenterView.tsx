@@ -4,12 +4,21 @@ import {
   CheckCircle2,
   Clock,
   Eye,
+  RotateCcw,
   Rocket,
   Send,
   ShieldAlert,
+  Users,
+  Zap,
 } from 'lucide-react';
 import { BLUEPRINT_HABITS, NASA_ZONE_PROTOCOLS } from '../data/nasaProtocols';
 import { getTodayDateKey } from '../data/seedFleet';
+import { isDemoModeEnabled } from '../firebase';
+import { SimulationScenarioType } from '../services/backendAdapter';
+import {
+  fetchSpacecraftDetail,
+  RawSpacecraftDetailPayload,
+} from '../services/backendApi';
 import {
   subscribeChecklist,
   subscribeReports,
@@ -36,7 +45,7 @@ interface CommandCenterViewProps {
     zoneId: AnatomicalZoneId,
     habits: Record<string, boolean>,
     note: string
-  ) => Promise<void>;
+  ) => Promise<{ resolved: boolean; message: string } | void>;
   onSendDirective: (
     astronautId: string,
     title: string,
@@ -50,6 +59,10 @@ interface CommandCenterViewProps {
     habits: Record<string, boolean>,
     note: string
   ) => Promise<void>;
+  onTriggerScenario?: (
+    astronaut: AstronautRecord,
+    scenario: SimulationScenarioType
+  ) => Promise<void>;
 }
 
 export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
@@ -60,8 +73,11 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   onResolveAnomaly,
   onSendDirective,
   onReportSoreness,
+  onTriggerScenario,
 }) => {
+  const demoMode = isDemoModeEnabled();
   const [selectedSpacecraftId, setSelectedSpacecraftId] = useState<string>('all');
+  const [spacecraftDetail, setSpacecraftDetail] = useState<RawSpacecraftDetailPayload | null>(null);
   const [mirrorAstronautId, setMirrorAstronautId] = useState<string | null>(null);
   const [mobileMirrorTab, setMobileMirrorTab] = useState<'mirror' | 'action' | 'log' | 'stats'>('mirror');
   const [mirrorChecklist, setMirrorChecklist] = useState<DailyChecklistRecord | null>(null);
@@ -71,10 +87,42 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   const [directiveTitle, setDirectiveTitle] = useState('');
   const [directiveDetail, setDirectiveDetail] = useState('');
   const [sendingDirective, setSendingDirective] = useState(false);
-
   const [directiveError, setDirectiveError] = useState<string | null>(null);
+  const [directiveSuccess, setDirectiveSuccess] = useState<string | null>(null);
+
+  const [simBusy, setSimBusy] = useState(false);
 
   const mirrorAstronaut = astronauts.find((a) => a.id === mirrorAstronautId) ?? null;
+
+  // Spacecraft drill-down: fetch GET /api/spacecraft/:id in demo mode when a spacecraft is selected
+  useEffect(() => {
+    if (!demoMode || selectedSpacecraftId === 'all') {
+      setSpacecraftDetail(null);
+      return;
+    }
+
+    let cancelled = false;
+    const loadDetail = async () => {
+      try {
+        const detail = await fetchSpacecraftDetail(selectedSpacecraftId);
+        if (!cancelled) {
+          setSpacecraftDetail(detail);
+        }
+      } catch {
+        // Handled by global connection banner
+      }
+    };
+
+    void loadDetail();
+    const timer = setInterval(() => {
+      void loadDetail();
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [demoMode, selectedSpacecraftId, astronauts]);
 
   useEffect(() => {
     if (!mirrorAstronautId) {
@@ -83,6 +131,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
       setSelectedZoneId(null);
       setMobileMirrorTab('mirror');
       setDirectiveError(null);
+      setDirectiveSuccess(null);
       return;
     }
 
@@ -125,6 +174,14 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   const totalCaution = filteredAstronauts.filter((a) =>
     Object.values(a.zoneStatuses).some((z) => z.severity === 'caution')
   ).length;
+  const fleetAvgScore =
+    filteredAstronauts.length > 0
+      ? Math.round(
+          (filteredAstronauts.reduce((sum, a) => sum + a.healthScore, 0) /
+            filteredAstronauts.length) *
+            10
+        ) / 10
+      : 0;
 
   const getSpacecraft = (scId: string) => spacecrafts.find((s) => s.id === scId) ?? null;
 
@@ -133,6 +190,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
     if (!mirrorAstronaut || !directiveTitle.trim() || !directiveDetail.trim()) return;
     setSendingDirective(true);
     setDirectiveError(null);
+    setDirectiveSuccess(null);
     try {
       await onSendDirective(
         mirrorAstronaut.id,
@@ -142,10 +200,24 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
       );
       setDirectiveTitle('');
       setDirectiveDetail('');
+      setDirectiveSuccess('Earth directive transmitted and logged in astronaut mirror.');
     } catch (err) {
       setDirectiveError(err instanceof Error ? err.message : 'Unable to send directive.');
     } finally {
       setSendingDirective(false);
+    }
+  };
+
+  const handleCommandScenario = async (
+    targetAstronaut: AstronautRecord | undefined,
+    scenario: SimulationScenarioType
+  ) => {
+    if (!onTriggerScenario || !targetAstronaut) return;
+    setSimBusy(true);
+    try {
+      await onTriggerScenario(targetAstronaut, scenario);
+    } finally {
+      setSimBusy(false);
     }
   };
 
@@ -159,6 +231,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
 
     const openProblems = mirrorReports.filter((r) => r.status === 'open');
     const solvedProblems = mirrorReports.filter((r) => r.status === 'resolved');
+    const nonGreenParts = (mirrorAstronaut.bodyParts || []).filter((p) => p.status !== 'green');
 
     const psychologicalReadout =
       mirrorAstronaut.stress >= 7 || mirrorAstronaut.fatigue >= 7
@@ -178,7 +251,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
     return (
       <div className="flex-1 min-h-0 flex flex-col halo-canvas-bg overflow-hidden">
         {/* Mirror Header Strip */}
-        <div className="shrink-0 px-3 sm:px-5 py-2 sm:py-2.5 border-b-2 border-[#1E2433] bg-[#FCFBFD] flex items-center justify-between gap-2 sm:gap-4">
+        <div className="shrink-0 px-3 sm:px-5 py-2 sm:py-2.5 border-b-2 border-[#1E2433] bg-[#FCFBFD] flex flex-wrap items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
             <button
               type="button"
@@ -190,12 +263,25 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               <span className="hidden sm:inline">Back to Fleet</span>
             </button>
             <div className="min-w-0">
-              <div className="hidden sm:flex items-center gap-2 text-xs text-[#475569]">
-                <span className="font-mono font-bold text-[#5B4CE0]">LIVE TELEMETRY MIRROR</span>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#475569]">
+                <span className="font-mono font-bold text-[#5B4CE0]">
+                  READ-ONLY LIVE MIRROR (GET /api/astronaut/{mirrorAstronaut.id}/mirror)
+                </span>
                 <span>·</span>
-                <span>{mirrorAstronaut.astronautCode}</span>
+                <span className="font-mono font-semibold text-[#1E2433]">
+                  ID #{mirrorAstronaut.id} ({mirrorAstronaut.astronautCode})
+                </span>
                 <span>·</span>
                 <span className="truncate">{mirrorSpacecraft?.name}</span>
+                {mirrorAstronaut.missionDay !== undefined && (
+                  <>
+                    <span>·</span>
+                    <span className="font-mono">
+                      Day {mirrorAstronaut.missionDay}
+                      {mirrorAstronaut.elapsedTime ? ` (${mirrorAstronaut.elapsedTime})` : ''}
+                    </span>
+                  </>
+                )}
               </div>
               <h2
                 className="text-sm sm:text-base font-bold text-[#1E2433] truncate"
@@ -207,7 +293,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-4 text-xs shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
             <span className="hidden md:inline text-[#475569]">
               Mood: <strong className="text-[#1E2433]">{mirrorAstronaut.mood}</strong>
             </span>
@@ -219,6 +305,16 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             <span className="hidden sm:inline font-mono tabular-nums font-semibold text-[#1E2433]">
               Stress {mirrorAstronaut.stress}/10
             </span>
+            {mirrorAstronaut.diagnosisPenalty ? (
+              <span className="px-2 py-0.5 rounded bg-[#FECDD3] border border-[#1E2433] font-mono text-[11px] font-bold text-[#9F1239]">
+                Penalty -{mirrorAstronaut.diagnosisPenalty}
+              </span>
+            ) : null}
+            {mirrorAstronaut.capApplied ? (
+              <span className="hidden xl:inline px-2 py-0.5 rounded bg-[#FDE68A] border border-[#1E2433] font-mono text-[11px] font-bold text-[#92400E]">
+                {mirrorAstronaut.capApplied}
+              </span>
+            ) : null}
             <CircularHealthRing score={mirrorAstronaut.healthScore} size={36} />
           </div>
         </div>
@@ -274,7 +370,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
         {/* Mirror Split: Left Command Report & Goals | Right Live 3D Hologram Mirror */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 sm:gap-3 p-2 sm:p-3 overflow-hidden">
           <aside
-            className={`retro-window w-full lg:w-[400px] shrink-0 flex-col overflow-hidden ${
+            className={`retro-window w-full lg:w-[410px] shrink-0 flex-col overflow-hidden ${
               mobileMirrorTab === 'log' ? 'flex flex-1 min-h-0' : 'hidden lg:flex'
             }`}
           >
@@ -283,7 +379,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 className="text-xs font-bold tracking-wide text-[#1E2433]"
                 style={{ fontFamily: 'var(--font-display)' }}
               >
-                Flight Surgeon Mirror Log
+                Flight Surgeon Mirror Log · Read-Only
               </span>
               <div className="flex items-center gap-1.5" aria-hidden="true">
                 <span className="w-2.5 h-2.5 border-[1.5px] border-[#1E2433] bg-[#FCFBFD]" />
@@ -292,7 +388,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto halo-scroll p-4 space-y-5 bg-[#FCFBFD]">
-              {/* Overall Condition Report */}
+              {/* Overall Condition Report & 16 Body Parts Summary */}
               <section className="retro-card p-3.5 bg-[#F8F6FC] space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <h3
@@ -305,12 +401,45 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                     {mirrorAstronaut.healthScore}%
                   </span>
                 </div>
+                {mirrorAstronaut.capApplied && (
+                  <div className="text-[11px] font-mono font-bold text-[#92400E] bg-[#FEF3C7] px-2 py-1 rounded border border-[#1E2433]/40">
+                    {mirrorAstronaut.capApplied}
+                  </div>
+                )}
                 <div className={`text-xs font-bold ${psychologicalReadout.tone}`}>
                   {psychologicalReadout.label}
                 </div>
                 <p className="text-xs text-[#334155] leading-relaxed">
                   {psychologicalReadout.summary}
                 </p>
+
+                {/* 16 Body Parts Mirror Summary */}
+                <div className="pt-2 border-t border-[#1E2433]/15 space-y-1">
+                  <div className="text-[11px] font-bold text-[#1E2433]">
+                    16 Body-Part Status ({nonGreenParts.length} Non-Green / 16 Total):
+                  </div>
+                  {nonGreenParts.length === 0 ? (
+                    <div className="text-[11px] font-semibold text-[#047857]">
+                      ● All 16 anatomical body parts are green (nominal).
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {nonGreenParts.map((part) => (
+                        <span
+                          key={part.id}
+                          className={`px-1.5 py-0.5 rounded border border-[#1E2433] text-[10px] font-bold ${
+                            part.status === 'red'
+                              ? 'bg-[#FECDD3] text-[#9F1239]'
+                              : 'bg-[#FDE68A] text-[#92400E]'
+                          }`}
+                        >
+                          {part.status === 'red' ? '✖' : '▲'} {part.id}:{part.status}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {mirrorChecklist?.sorenessNote && (
                   <p className="text-xs text-[#B45309] font-medium pt-1.5 border-t border-[#1E2433]/15">
                     Astronaut Note: &ldquo;{mirrorChecklist.sorenessNote}&rdquo;
@@ -325,11 +454,33 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                     className="text-xs font-bold uppercase tracking-wider text-[#1E2433]"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
-                    Blueprint Protocol Goals
+                    Daily Checklist &amp; Blueprint Progress
                   </h3>
                   <span className="font-mono text-xs font-bold tabular-nums text-[#5B4CE0]">
+                    {mirrorAstronaut.loggedInToday ? 'Checked In Today' : 'Pending Today'} ·{' '}
                     {doneHabits.length}/{BLUEPRINT_HABITS.length} ({checklistPct}%)
                   </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono bg-[#F8F6FC] p-2 rounded border border-[#1E2433]/30">
+                  <div>
+                    Exercise:{' '}
+                    <strong className="text-[#1E2433]">
+                      {mirrorAstronaut.telemetry.exerciseMinutes !== null &&
+                      mirrorAstronaut.telemetry.exerciseMinutes !== undefined
+                        ? `${mirrorAstronaut.telemetry.exerciseMinutes} min`
+                        : 'N/A'}
+                    </strong>
+                  </div>
+                  <div>
+                    Fluid Intake:{' '}
+                    <strong className="text-[#1E2433]">
+                      {mirrorAstronaut.telemetry.fluidIntakeL !== null &&
+                      mirrorAstronaut.telemetry.fluidIntakeL !== undefined
+                        ? `${mirrorAstronaut.telemetry.fluidIntakeL.toFixed(1)} L`
+                        : 'N/A'}
+                    </strong>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
@@ -373,57 +524,6 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 </div>
               </section>
 
-              {/* Problems Happened & Solved */}
-              <section className="space-y-2.5 pt-3 border-t-[1.5px] border-[#1E2433]/15">
-                <div className="flex items-center justify-between text-xs">
-                  <h3
-                    className="font-bold uppercase tracking-wider text-[#1E2433]"
-                    style={{ fontFamily: 'var(--font-display)' }}
-                  >
-                    Incident &amp; Resolution History
-                  </h3>
-                  <span className="font-mono text-[11px] font-semibold text-[#475569]">
-                    {openProblems.length} Open · {solvedProblems.length} Solved
-                  </span>
-                </div>
-
-                {mirrorReports.length === 0 ? (
-                  <p className="text-xs text-[#64748B]">No report events logged yet.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {mirrorReports.map((rep) => (
-                      <div
-                        key={rep.id}
-                        className="retro-card p-2.5 space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span
-                            className={
-                              rep.status === 'open'
-                                ? 'text-[#B45309] font-bold'
-                                : rep.status === 'resolved'
-                                  ? 'text-[#047857] font-bold'
-                                  : 'text-[#5B4CE0] font-bold'
-                            }
-                          >
-                            {rep.status === 'open'
-                              ? '▲ Active Issue'
-                              : rep.status === 'resolved'
-                                ? '● Solved'
-                                : '● Check-In'}
-                          </span>
-                          <span className="font-mono tabular-nums text-[#64748B]">
-                            {new Date(rep.createdAtMs).toISOString().slice(11, 16)} UTC
-                          </span>
-                        </div>
-                        <div className="text-xs font-bold text-[#1E2433]">{rep.title}</div>
-                        <p className="text-[11px] text-[#334155]">{rep.detail}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
               {/* Ground Flight Surgeon Directive */}
               {canEdit && (
                 <form
@@ -441,7 +541,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                     value={directiveTitle}
                     onChange={(e) => setDirectiveTitle(e.target.value)}
                     maxLength={140}
-                    placeholder="Directive title (e.g., Schedule OCT Scan)"
+                    placeholder="Directive title (e.g., Schedule Jugular Ultrasound)"
                     className="w-full rounded border-[1.5px] border-[#1E2433] bg-white px-2.5 py-1.5 text-xs text-[#1E2433] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#A78BFA]"
                   />
                   <textarea
@@ -457,6 +557,11 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                       {directiveError}
                     </p>
                   )}
+                  {directiveSuccess && (
+                    <p className="text-[11px] font-semibold text-[#047857]">
+                      {directiveSuccess}
+                    </p>
+                  )}
                   <button
                     type="submit"
                     disabled={sendingDirective || !directiveTitle.trim() || !directiveDetail.trim()}
@@ -467,6 +572,58 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                   </button>
                 </form>
               )}
+
+              {/* Problems Happened & Solved (Report Log) */}
+              <section className="space-y-2.5 pt-3 border-t-[1.5px] border-[#1E2433]/15">
+                <div className="flex items-center justify-between text-xs">
+                  <h3
+                    className="font-bold uppercase tracking-wider text-[#1E2433]"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    Report Log &amp; Directives ({mirrorReports.length})
+                  </h3>
+                  <span className="font-mono text-[11px] font-semibold text-[#475569]">
+                    {openProblems.length} Open · {solvedProblems.length} Solved
+                  </span>
+                </div>
+
+                {mirrorReports.length === 0 ? (
+                  <p className="text-xs text-[#64748B]">No report events logged yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {mirrorReports.map((rep) => (
+                      <div key={rep.id} className="retro-card p-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span
+                            className={
+                              rep.category === 'command_directive'
+                                ? 'text-[#5B4CE0] font-bold'
+                                : rep.status === 'open'
+                                  ? 'text-[#B45309] font-bold'
+                                  : rep.status === 'resolved'
+                                    ? 'text-[#047857] font-bold'
+                                    : 'text-[#5B4CE0] font-bold'
+                            }
+                          >
+                            {rep.category === 'command_directive'
+                              ? '★ Earth Ground Directive'
+                              : rep.status === 'open'
+                                ? '▲ Active Issue'
+                                : rep.status === 'resolved'
+                                  ? '● Solved'
+                                  : '● Log Entry'}
+                          </span>
+                          <span className="font-mono tabular-nums text-[#64748B]">
+                            {new Date(rep.createdAtMs).toISOString().slice(11, 16)} UTC
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold text-[#1E2433]">{rep.title}</div>
+                        <p className="text-[11px] text-[#334155]">{rep.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           </aside>
 
@@ -520,6 +677,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                     zoneId={selectedZoneId}
                     checklistCompletionPct={checklistPct}
                     canEdit={canEdit}
+                    isMirrorView={true}
                     onClose={() => setSelectedZoneId(null)}
                     onReportSoreness={(z, lvl, note) =>
                       onReportSoreness(mirrorAstronaut, z, lvl, habits, note)
@@ -570,7 +728,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 className="text-xs font-bold tracking-wide text-[#1E2433] truncate"
                 style={{ fontFamily: 'var(--font-display)' }}
               >
-                Astronaut Hologram Mirror · {mirrorAstronaut.astronautCode}
+                Astronaut Hologram Mirror · {mirrorAstronaut.name} ({mirrorAstronaut.astronautCode})
               </span>
               <div className="flex items-center gap-1.5 shrink-0" aria-hidden="true">
                 <span className="w-2.5 h-2.5 border-[1.5px] border-[#1E2433] bg-[#FCFBFD]" />
@@ -632,6 +790,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                     zoneId={selectedZoneId}
                     checklistCompletionPct={checklistPct}
                     canEdit={canEdit}
+                    isMirrorView={true}
                     onClose={() => setSelectedZoneId(null)}
                     onReportSoreness={(z, lvl, note) =>
                       onReportSoreness(mirrorAstronaut, z, lvl, habits, note)
@@ -659,7 +818,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               className="text-xs font-bold tracking-wide text-[#1E2433]"
               style={{ fontFamily: 'var(--font-display)' }}
             >
-              Earth Command Center · Fleet Overview
+              Earth Command Center · Fleet Overview (GET /api/fleet)
             </span>
             <div className="flex items-center gap-1.5" aria-hidden="true">
               <span className="w-2.5 h-2.5 border-[1.5px] border-[#1E2433] bg-[#FCFBFD]" />
@@ -676,27 +835,217 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 Fleet Health Operations
               </h1>
               <p className="text-xs sm:text-sm text-[#475569] mt-1">
-                Monitor spacecraft crews, daily Blueprint check-ins, autonomic strain, and open live 3D astronaut mirrors.
+                Live 5-second telemetry across {spacecrafts.length} active spacecraft ({astronauts.length} crew members). Select any spacecraft to drill down into its roster or open a read-only 3D astronaut mirror.
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-6 text-xs font-mono tabular-nums">
+            <div className="grid grid-cols-4 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-6 text-xs font-mono tabular-nums">
               <div>
-                <span className="text-[#64748B] block font-sans text-[10px] sm:text-xs font-semibold">CHECKED IN</span>
+                <span className="text-[#64748B] block font-sans text-[10px] sm:text-xs font-semibold">
+                  CHECKED IN
+                </span>
                 <span className="text-base sm:text-lg font-bold text-[#047857]">
                   {totalLoggedIn} / {filteredAstronauts.length}
                 </span>
               </div>
               <div>
-                <span className="text-[#64748B] block font-sans text-[10px] sm:text-xs font-semibold">CAUTION</span>
+                <span className="text-[#64748B] block font-sans text-[10px] sm:text-xs font-semibold">
+                  AVG SCORE
+                </span>
+                <span className="text-base sm:text-lg font-bold text-[#5B4CE0]">
+                  {fleetAvgScore}%
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block font-sans text-[10px] sm:text-xs font-semibold">
+                  CAUTION CREW
+                </span>
                 <span className="text-base sm:text-lg font-bold text-[#B45309]">{totalCaution}</span>
               </div>
               <div>
-                <span className="text-[#64748B] block font-sans text-[10px] sm:text-xs font-semibold">CRITICAL</span>
+                <span className="text-[#64748B] block font-sans text-[10px] sm:text-xs font-semibold">
+                  CRITICAL CREW
+                </span>
                 <span className="text-base sm:text-lg font-bold text-[#BE123C]">{totalCritical}</span>
               </div>
             </div>
           </div>
+
+          {/* Demo Reset & Simulation Strip */}
+          {onTriggerScenario && astronauts.length > 0 && (
+            <div className="px-3.5 sm:px-5 py-2.5 bg-[#F8F6FC] border-t-[1.5px] border-[#1E2433]/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 font-semibold text-[#334155]">
+                <Zap className="w-3.5 h-3.5 text-[#5B4CE0]" />
+                <span>Demo Telemetry Controls:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={simBusy}
+                  onClick={() => void handleCommandScenario(astronauts[0], 'restore_nominal')}
+                  className="retro-btn inline-flex items-center gap-1.5 px-3 py-1 rounded bg-[#9AEAD4] text-[#1E2433] font-bold text-xs disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Restore Nominal (Reset Demo DB)
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Fleet Dashboard Cards from GET /api/fleet (2 Real Spacecraft) */}
+        <section
+          aria-label="Spacecraft Fleet Dashboard"
+          className="grid grid-cols-1 lg:grid-cols-2 gap-4"
+        >
+          {spacecrafts.map((sc) => {
+            const scAstronauts = astronauts.filter((a) => a.spacecraftId === sc.id);
+            const crewCount = sc.activeCrewCount ?? scAstronauts.length;
+            const loggedIn =
+              sc.loggedInToday !== undefined
+                ? sc.loggedInToday
+                : scAstronauts.filter((a) => a.loggedInToday).length;
+            const avgScore =
+              sc.averageScore !== undefined
+                ? sc.averageScore
+                : scAstronauts.length > 0
+                  ? Math.round(
+                      (scAstronauts.reduce((s, a) => s + a.healthScore, 0) /
+                        scAstronauts.length) *
+                        10
+                    ) / 10
+                  : 0;
+            const alerts = sc.activeAlertCounts ?? { yellow: 0, red: 0, total: 0 };
+            const scConditions = sc.spacecraftConditions ?? [];
+            const isSelected = selectedSpacecraftId === sc.id;
+
+            return (
+              <div
+                key={sc.id}
+                className={`retro-window overflow-hidden transition-all ${
+                  isSelected ? 'ring-2 ring-[#5B4CE0]' : ''
+                }`}
+              >
+                <div
+                  className={`px-4 py-2 border-b-2 border-[#1E2433] flex items-center justify-between gap-2 text-xs ${
+                    scConditions.length > 0 ? 'bg-[#FDE68A]' : 'bg-[#BAE6FD]'
+                  }`}
+                >
+                  <span className="font-mono font-bold text-[#1E2433]">
+                    Spacecraft #{sc.id} ({sc.missionCode}) · {sc.name}
+                  </span>
+                  <span className="font-mono font-semibold text-[#1E2433]">
+                    Start: {sc.missionStartDate ?? 'N/A'}
+                  </span>
+                </div>
+
+                <div className="p-4 bg-[#FCFBFD] space-y-3">
+                  {/* Metrics Row: Crew Count, Logged In Today, Average Score, Active Alerts by Color */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+                    <div className="p-2 rounded bg-[#F8F6FC] border border-[#1E2433]/25">
+                      <span className="block text-[10px] font-sans font-bold text-[#64748B]">
+                        CREW COUNT
+                      </span>
+                      <span className="text-sm font-bold text-[#1E2433]">{crewCount} Crew</span>
+                    </div>
+                    <div className="p-2 rounded bg-[#F8F6FC] border border-[#1E2433]/25">
+                      <span className="block text-[10px] font-sans font-bold text-[#64748B]">
+                        LOGGED IN TODAY
+                      </span>
+                      <span className="text-sm font-bold text-[#047857]">
+                        {loggedIn} / {crewCount}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded bg-[#F8F6FC] border border-[#1E2433]/25">
+                      <span className="block text-[10px] font-sans font-bold text-[#64748B]">
+                        AVERAGE SCORE
+                      </span>
+                      <span className="text-sm font-bold text-[#5B4CE0]">{avgScore}%</span>
+                    </div>
+                    <div className="p-2 rounded bg-[#F8F6FC] border border-[#1E2433]/25">
+                      <span className="block text-[10px] font-sans font-bold text-[#64748B]">
+                        ALERTS BY COLOR
+                      </span>
+                      <span className="text-xs font-bold">
+                        <span className="text-[#BE123C]">Red:{alerts.red}</span> ·{' '}
+                        <span className="text-[#B45309]">Yel:{alerts.yellow}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Honest Spacecraft Metadata (N/A when backend does not have it) */}
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#475569] font-mono">
+                    <span>Mission Start: {sc.missionStartDate ?? 'N/A'}</span>
+                    <span>·</span>
+                    <span>Orbit: {sc.orbitType || 'N/A'}</span>
+                    <span>·</span>
+                    <span>Shielding: {sc.shieldRating || 'N/A'}</span>
+                  </div>
+
+                  {/* Spacecraft-Level Conditions (e.g., Cabin CO2 on Spacecraft 2) */}
+                  <div className="pt-2 border-t border-[#1E2433]/15 space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#1E2433]">
+                      Spacecraft-Wide Conditions ({scConditions.length})
+                    </div>
+                    {scConditions.length === 0 ? (
+                      <div className="text-xs font-semibold text-[#047857]">
+                        ● Nominal Habitat Environment — No spacecraft-level condition alerts.
+                      </div>
+                    ) : (
+                      scConditions.map((cond) => {
+                        const isUnsourced = cond.evidenceLevel === 'unsourced_pasted_document';
+                        return (
+                          <div
+                            key={cond.conditionId}
+                            className="p-2.5 rounded bg-[#FFFBEB] border-[1.5px] border-[#1E2433] space-y-1 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span className="font-bold text-[#92400E]">
+                                ▲ {cond.name} ({cond.conditionId})
+                              </span>
+                              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-[#1E2433]">
+                                stage: {cond.stage}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-semibold text-[#B45309]">
+                              {isUnsourced
+                                ? 'Protocol reference, pending verification (unsourced_pasted_document)'
+                                : 'NASA Hazard Reference'}
+                            </div>
+                            {Array.isArray(cond.guidanceSteps) && cond.guidanceSteps.length > 0 && (
+                              <p className="text-[11px] text-[#334155]">
+                                {cond.guidanceSteps[0]}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Drill-Down Button */}
+                  <div className="pt-1 flex items-center justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedSpacecraftId(isSelected ? 'all' : sc.id)
+                      }
+                      className={`retro-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold ${
+                        isSelected
+                          ? 'bg-[#9AEAD4] text-[#1E2433]'
+                          : 'bg-[#DDD6FE] text-[#1E2433]'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      {isSelected
+                        ? 'Showing Crew Roster (Click to Show All)'
+                        : `Drill Down Crew Roster (${crewCount})`}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </section>
 
         {/* Spacecraft Selector Bar */}
@@ -739,21 +1088,114 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
           })}
         </div>
 
-        {/* Spacecraft Metadata Strip when specific vessel selected */}
+        {/* Spacecraft Drill-Down Roster when a specific spacecraft is selected */}
         {selectedSpacecraftId !== 'all' &&
           (() => {
             const sc = getSpacecraft(selectedSpacecraftId);
             if (!sc) return null;
+            const rosterItems =
+              spacecraftDetail && String(spacecraftDetail.id) === sc.id
+                ? spacecraftDetail.crewRoster
+                : filteredAstronauts.map((a) => ({
+                    id: Number(a.id),
+                    name: a.name,
+                    ringId: a.astronautCode,
+                    spacecraftId: Number(sc.id),
+                    loggedInToday: a.loggedInToday,
+                    score: a.healthScore,
+                    worstBodyPartStatus: Object.values(a.zoneStatuses).some(
+                      (z) => z.severity === 'critical'
+                    )
+                      ? ('red' as const)
+                      : Object.values(a.zoneStatuses).some((z) => z.severity === 'caution')
+                        ? ('yellow' as const)
+                        : ('green' as const),
+                  }));
+
             return (
-              <div className="retro-card flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:gap-4 px-3 sm:px-4 py-2 sm:py-2.5 bg-[#EDE7F6] text-xs text-[#1E2433]">
-                <span className="font-bold">{sc.name}</span>
-                <span className="text-[#94A3B8]">·</span>
-                <span className="font-mono font-semibold text-[#5B4CE0]">{sc.missionCode}</span>
-                <span className="text-[#94A3B8]">·</span>
-                <span>{sc.orbitType}</span>
-                <span className="text-[#94A3B8]">·</span>
-                <span>Shielding: {sc.shieldRating}</span>
-              </div>
+              <section className="retro-window overflow-hidden">
+                <div className="px-4 py-2 bg-[#EDE7F6] border-b-2 border-[#1E2433] flex flex-wrap items-center justify-between gap-2 text-xs text-[#1E2433]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold">
+                      Spacecraft Drill-Down · {sc.name} (ID #{sc.id})
+                    </span>
+                    <span className="text-[#94A3B8]">·</span>
+                    <span className="font-mono font-semibold text-[#5B4CE0]">
+                      Mission Start: {sc.missionStartDate ?? 'N/A'}
+                    </span>
+                    <span className="text-[#94A3B8]">·</span>
+                    <span>Orbit: {sc.orbitType}</span>
+                    <span className="text-[#94A3B8]">·</span>
+                    <span>Shielding: {sc.shieldRating}</span>
+                  </div>
+                  <span className="font-mono text-[11px] font-bold text-[#5B4CE0]">
+                    GET /api/spacecraft/{sc.id}
+                  </span>
+                </div>
+
+                <div className="p-3.5 bg-[#FCFBFD] overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b-[1.5px] border-[#1E2433] text-[11px] font-mono uppercase text-[#64748B]">
+                        <th className="py-1.5 px-2">ID</th>
+                        <th className="py-1.5 px-2">Crew Member</th>
+                        <th className="py-1.5 px-2">Ring ID</th>
+                        <th className="py-1.5 px-2">Logged In Today</th>
+                        <th className="py-1.5 px-2">Health Score</th>
+                        <th className="py-1.5 px-2">Worst Body Part</th>
+                        <th className="py-1.5 px-2 text-right">Mirror</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1E2433]/15">
+                      {rosterItems.map((member) => (
+                        <tr key={member.id} className="hover:bg-[#F8F6FC]">
+                          <td className="py-2 px-2 font-mono font-bold text-[#1E2433]">
+                            #{member.id}
+                          </td>
+                          <td className="py-2 px-2 font-bold text-[#1E2433]">{member.name}</td>
+                          <td className="py-2 px-2 font-mono text-[#475569]">{member.ringId}</td>
+                          <td className="py-2 px-2">
+                            <span
+                              className={
+                                member.loggedInToday
+                                  ? 'text-[#047857] font-semibold'
+                                  : 'text-[#B45309] font-semibold'
+                              }
+                            >
+                              {member.loggedInToday ? '● Yes' : '○ No'}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 font-mono font-bold text-[#5B4CE0]">
+                            {member.score}%
+                          </td>
+                          <td className="py-2 px-2">
+                            <span
+                              className={`px-2 py-0.5 rounded border border-[#1E2433] font-mono text-[11px] font-bold ${
+                                member.worstBodyPartStatus === 'red'
+                                  ? 'bg-[#FECDD3] text-[#9F1239]'
+                                  : member.worstBodyPartStatus === 'yellow'
+                                    ? 'bg-[#FDE68A] text-[#92400E]'
+                                    : 'bg-[#D1FAE5] text-[#065F46]'
+                              }`}
+                            >
+                              {member.worstBodyPartStatus}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setMirrorAstronautId(String(member.id))}
+                              className="retro-btn px-2.5 py-1 rounded bg-[#DDD6FE] text-[11px] font-bold text-[#1E2433]"
+                            >
+                              Mirror →
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
             );
           })()}
 
@@ -784,7 +1226,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                     className={`px-4 py-2 border-b-2 border-[#1E2433] flex items-center justify-between gap-2 text-[11px] ${headerTint}`}
                   >
                     <span className="font-mono font-bold text-[#1E2433]">
-                      {ast.astronautCode} · {sc?.name ?? ast.spacecraftId}
+                      ID #{ast.id} · {ast.astronautCode} · {sc?.name ?? ast.spacecraftId}
                     </span>
                     <span className="font-semibold text-[#1E2433]">
                       {hasCritical
@@ -825,11 +1267,11 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                       <span className="text-[#334155] font-medium">Mood: {ast.mood}</span>
                     </div>
 
-                    {/* Quick Telemetry Metrics */}
+                    {/* Honest Quick Telemetry Metrics */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 pt-2.5 border-t-[1.5px] border-[#1E2433]/15 text-xs font-mono tabular-nums">
                       <div className="flex items-center justify-between sm:block">
                         <span className="text-[10px] font-sans font-bold text-[#64748B] sm:block">
-                          HEART / HRV
+                          RESTING HR / HRV
                         </span>
                         <span className="text-[#1E2433] font-semibold">
                           {ast.telemetry.heartRateBpm} bpm · {ast.telemetry.hrvMs}ms
@@ -837,10 +1279,10 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                       </div>
                       <div className="flex items-center justify-between sm:block">
                         <span className="text-[10px] font-sans font-bold text-[#64748B] sm:block">
-                          SLEEP
+                          SLEEP EFFICIENCY
                         </span>
                         <span className="text-[#1E2433] font-semibold">
-                          {ast.telemetry.sleepScore}/100 ({ast.telemetry.deepRemHours}h)
+                          {ast.telemetry.sleepScore}% ({ast.telemetry.deepRemHours}h D+R)
                         </span>
                       </div>
                       <div className="flex items-center justify-between sm:block">
@@ -864,7 +1306,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                       <div className="flex items-center justify-between text-[#475569] font-mono tabular-nums text-[11px] font-medium">
                         <span>Fatigue: {ast.fatigue}/10</span>
                         <span>Stress: {ast.stress}/10</span>
-                        <span>ARED: {ast.telemetry.aredLoadPct}%</span>
+                        <span>Exercise Goal: {ast.telemetry.aredLoadPct}%</span>
                       </div>
 
                       {flaggedZones.length > 0 ? (

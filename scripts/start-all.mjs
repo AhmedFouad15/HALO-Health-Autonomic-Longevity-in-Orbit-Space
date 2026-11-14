@@ -14,6 +14,23 @@ const dbFile = path.join(backendDir, 'database', 'space_health.db');
 
 const demoMode = process.env.DEMO_MODE ?? 'true';
 
+// 0. Ensure backend/node_modules is installed (for fresh clones where only root npm install was run)
+const backendNodeModules = path.join(backendDir, 'node_modules');
+if (!fs.existsSync(backendNodeModules)) {
+  console.log('[HALO Launcher] Installing backend dependencies...');
+  await new Promise((resolve, reject) => {
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const installProc = spawn(npmCmd, ['install'], {
+      cwd: backendDir,
+      stdio: 'inherit',
+      shell: true,
+    });
+    installProc.on('exit', (code) =>
+      code === 0 ? resolve() : reject(new Error(`backend npm install exited with code ${code}`))
+    );
+  });
+}
+
 // 1. Ensure the SQLite database is seeded & evaluated on first run
 if (!fs.existsSync(dbFile)) {
   console.log('[HALO Launcher] Seeding initial SQLite database...');

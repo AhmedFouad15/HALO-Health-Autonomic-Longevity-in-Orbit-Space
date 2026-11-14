@@ -35,6 +35,7 @@ interface BodyDiagnosticPanelProps {
   zoneId: AnatomicalZoneId;
   checklistCompletionPct: number;
   canEdit: boolean;
+  isMirrorView?: boolean;
   onClose: () => void;
   onReportSoreness: (
     zoneId: AnatomicalZoneId,
@@ -43,7 +44,10 @@ interface BodyDiagnosticPanelProps {
     bodyPartId?: BackendBodyPartId,
     sorenessScore?: number
   ) => Promise<void>;
-  onResolveAnomaly: (zoneId: AnatomicalZoneId, note: string) => Promise<void>;
+  onResolveAnomaly: (
+    zoneId: AnatomicalZoneId,
+    note: string
+  ) => Promise<{ resolved: boolean; message: string } | void>;
 }
 
 export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
@@ -52,6 +56,7 @@ export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
   zoneId,
   checklistCompletionPct,
   canEdit,
+  isMirrorView = false,
   onClose,
   onReportSoreness,
   onResolveAnomaly,
@@ -72,6 +77,7 @@ export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
 
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [resolveNotice, setResolveNotice] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<GeminiGuidanceResult | null>(null);
 
   useEffect(() => {
@@ -81,6 +87,7 @@ export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
     setSorenessNote('');
     setAiResult(null);
     setAiError(null);
+    setResolveNotice(null);
   }, [zoneId, astronaut.id]);
 
   const statusMeta =
@@ -116,11 +123,27 @@ export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
   const handleResolve = async () => {
     setSubmitting(true);
     setAiError(null);
+    setResolveNotice(null);
     try {
-      await onResolveAnomaly(
+      if (!zoneStatus.sorenessReported) {
+        const res = await onResolveAnomaly(
+          zoneId,
+          `Requested resolution check on ${protocol.label}.`
+        );
+        const msg =
+          res && typeof res === 'object' && 'message' in res
+            ? res.message
+            : 'Sensor-driven alert: resolves automatically when telemetry readings return to green.';
+        setResolveNotice(msg);
+        return;
+      }
+      const res = await onResolveAnomaly(
         zoneId,
         `Cleared manual soreness / executed ${protocol.label} countermeasure protocol.`
       );
+      if (res && typeof res === 'object' && 'message' in res) {
+        setResolveNotice(res.message);
+      }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Unable to mark anomaly resolved.');
     } finally {
@@ -366,6 +389,15 @@ export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
           </div>
         )}
 
+        {resolveNotice && (
+          <div
+            role="status"
+            className="p-2.5 rounded-md border-[1.5px] border-[#1E2433] bg-[#FEF3C7] text-[#92400E] font-semibold"
+          >
+            {resolveNotice}
+          </div>
+        )}
+
         {aiResult && (
           <div className="p-3 rounded-md border-[1.5px] border-[#1E2433] bg-[#E0F2FE] space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -519,7 +551,7 @@ export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
           {aiLoading ? 'Synthesizing...' : 'Gemini NASA Briefing'}
         </button>
 
-        {canEdit && !showSorenessForm && (
+        {canEdit && !isMirrorView && !showSorenessForm && (
           <button
             type="button"
             onClick={() => setShowSorenessForm(true)}
@@ -538,7 +570,7 @@ export const BodyDiagnosticPanel: React.FC<BodyDiagnosticPanelProps> = ({
             className="retro-btn min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#9AEAD4] text-[#1E2433] font-semibold text-xs disabled:opacity-50 whitespace-nowrap"
           >
             <CheckCircle2 className="w-3.5 h-3.5 text-[#047857]" />
-            Clear Soreness (0/10)
+            {zoneStatus.sorenessReported ? 'Mark Resolved (Clear Soreness 0/10)' : 'Mark Resolved'}
           </button>
         )}
       </div>

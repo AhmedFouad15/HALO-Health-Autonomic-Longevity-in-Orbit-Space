@@ -168,7 +168,7 @@ export function mergeBodyPartsIntoZones(
           }
           if (cleanR.toLowerCase().includes('manual soreness')) {
             sorenessReported = true;
-            const matchNum = cleanR.match(/manual soreness is (\d+(?:\.\d+)?)/i);
+            const matchNum = cleanR.match(/manual soreness[^0-9]*(\d+(?:\.\d+)?)/i);
             if (matchNum) {
               const parsed = Number(matchNum[1]);
               if (!Number.isNaN(parsed)) {
@@ -500,18 +500,24 @@ export function mapFleetSpacecraftToRecord(
   sc: RawFleetSpacecraftSummary
 ): SpacecraftRecord {
   const idStr = mapIdToString(sc.id);
+  const loggedInToday =
+    typeof sc.loggedInToday === 'number'
+      ? sc.loggedInToday
+      : typeof sc.loggedInCount === 'number'
+        ? sc.loggedInCount
+        : 0;
   return {
     id: idStr,
     name: sc.name,
     missionCode: `SC-0${sc.id}`,
-    orbitType: `Mission Day ${sc.missionDay} (Start: ${sc.missionStartDate})`,
-    shieldRating:
-      sc.spacecraftConditions && sc.spacecraftConditions.length > 0
-        ? sc.spacecraftConditions.map((c) => c.name).join(', ')
-        : 'Nominal Habitat Telemetry',
+    orbitType: 'N/A',
+    shieldRating: 'N/A',
     activeCrewCount: sc.crewCount,
     createdByUid: 'backend',
     missionStartDate: sc.missionStartDate,
+    loggedInToday,
+    averageScore: typeof sc.averageScore === 'number' ? sc.averageScore : undefined,
+    activeAlertCounts: sc.activeAlertCounts ?? { yellow: 0, red: 0, total: 0 },
     spacecraftConditions: sc.spacecraftConditions ?? [],
   };
 }

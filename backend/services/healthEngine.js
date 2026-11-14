@@ -315,6 +315,14 @@ function getBodyPartStatus(astronautId) {
 
   const results = {};
 
+  // Body parts whose automated sensor metrics are secondary only (yellow at most from automated metrics;
+  // red only from manual soreness >= 7 or a matched red condition), plus secondary metric links
+  // (sleep_duration is primary on 'brain' and secondary on 'head' and 'eyes').
+  const SECONDARY_METRIC_ONLY_PARTS = new Set(['neck', 'spine', 'lower_back', 'pelvis']);
+  const isSecondaryAutoMetricForPart = (partId, metricName) =>
+    SECONDARY_METRIC_ONLY_PARTS.has(partId) ||
+    (metricName === 'sleep_duration' && (partId === 'head' || partId === 'eyes'));
+
   for (const [partId, partDef] of Object.entries(BODY_PART_MAP)) {
     let worst = 'green';
     const reasons = [];
@@ -328,12 +336,16 @@ function getBodyPartStatus(astronautId) {
       if (!mInfo || mInfo.status === 'missing') continue;
 
       if (mInfo.status === 'yellow' || mInfo.status === 'red') {
-        worst = worseStatus(worst, mInfo.status);
+        const effectiveAutoStatus =
+          isSecondaryAutoMetricForPart(partId, metricName) && mInfo.status === 'red'
+            ? 'yellow'
+            : mInfo.status;
+        worst = worseStatus(worst, effectiveAutoStatus);
         triggeredBy.push({
           metric: metricName,
           value: mInfo.value,
           unit: mInfo.unit,
-          status: mInfo.status,
+          status: effectiveAutoStatus,
         });
         if (mInfo.reason) reasons.push(mInfo.reason);
       }
@@ -426,12 +438,24 @@ function getBodyPartStatus(astronautId) {
         ? match.primaryBodyParts
         : [];
 
+      // Secondary body parts light up ONLY when the match is red severity
+      // or high confidence at a non-advisory stage.
+      const isAdvisoryStage =
+        match.stage === 'active_advisory' ||
+        match.stage === 'countermeasure_deficit' ||
+        match.stage === 'elevated_cabin_co2' ||
+        match.stage === 'test_recommended';
+      const shouldLightSecondary =
+        match.severity === 'red' || (match.confidence === 'high' && !isAdvisoryStage);
+
       for (const bp of match.affectedBodyParts || []) {
         if (!results[bp]) continue;
+        const isPrimary = primaryList.includes(bp);
+        if (!isPrimary && !shouldLightSecondary) continue;
+
         if (!conditionsByBodyPart[bp]) conditionsByBodyPart[bp] = [];
         conditionsByBodyPart[bp].push(match);
 
-        const isPrimary = primaryList.includes(bp);
         const partConditionStatus = isPrimary ? effectivePrimarySeverity : 'yellow';
 
         results[bp].status = worseStatus(results[bp].status, partConditionStatus);
