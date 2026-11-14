@@ -14,11 +14,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { BLUEPRINT_HABITS, NASA_ZONE_PROTOCOLS } from '../data/nasaProtocols';
+import { SimulationScenarioType } from '../services/backendAdapter';
 import { SaveChecklistResult } from '../services/haloService';
 import {
   AnatomicalZoneId,
   AstronautMood,
   AstronautRecord,
+  BackendBodyPartId,
   DailyChecklistRecord,
   MedicalReportRecord,
   SpacecraftRecord,
@@ -32,6 +34,38 @@ import { BodyDiagnosticPanel } from './BodyDiagnosticPanel';
 import { CircularHealthRing } from './CircularHealthRing';
 import { HologramBody3D } from './HologramBody3D';
 import { QuickStatsOverlay } from './QuickStatsOverlay';
+
+const SYMPTOM_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: 'headache', label: 'Headache / CO2 or Cephalad Pressure' },
+  { key: 'joint_bends_pain', label: 'Joint Pain / Post-EVA Bends' },
+  { key: 'burned_out', label: 'Burned Out / Circadian Strain' },
+  { key: 'cognitive_fog', label: 'Cognitive Fog / Insomnia' },
+  { key: 'dizzy', label: 'Dizziness / Hypoxia Sign' },
+  { key: 'dyspnea', label: 'Shortness of Breath (Dyspnea)' },
+  { key: 'flank_pain', label: 'Flank Pain / Renal Calculi' },
+  { key: 'nausea', label: 'Nausea / Motion Sickness or SPE' },
+  { key: 'rash', label: 'Skin Rash / Viral Reactivation' },
+  { key: 'lethargy', label: 'Lethargy / Hypercapnia' },
+];
+
+const BODY_PART_OPTIONS: Array<{ id: BackendBodyPartId; label: string }> = [
+  { id: 'head', label: 'Head' },
+  { id: 'brain', label: 'Brain' },
+  { id: 'eyes', label: 'Eyes' },
+  { id: 'neck', label: 'Neck' },
+  { id: 'spine', label: 'Spine' },
+  { id: 'heart', label: 'Heart' },
+  { id: 'lungs', label: 'Lungs' },
+  { id: 'chest', label: 'Chest' },
+  { id: 'abdomen', label: 'Abdomen' },
+  { id: 'lower_back', label: 'Lower Back' },
+  { id: 'pelvis', label: 'Pelvis' },
+  { id: 'left_shoulder', label: 'Left Shoulder' },
+  { id: 'right_shoulder', label: 'Right Shoulder' },
+  { id: 'legs', label: 'Legs' },
+  { id: 'left_knee', label: 'Left Knee' },
+  { id: 'right_knee', label: 'Right Knee' },
+];
 
 interface AstronautWorkspaceProps {
   astronauts: AstronautRecord[];
@@ -49,6 +83,8 @@ interface AstronautWorkspaceProps {
     fatigue: number;
     stress: number;
     sorenessNote: string;
+    exerciseMinutes?: number | null;
+    fluidIntakeL?: number | null;
     logReportNote: boolean;
     submitVitals?: boolean;
     targetTime?: string;
@@ -59,12 +95,22 @@ interface AstronautWorkspaceProps {
   onReportSoreness: (
     zoneId: AnatomicalZoneId,
     level: 'caution' | 'critical',
+    note: string,
+    bodyPartId?: BackendBodyPartId,
+    sorenessScore?: number
+  ) => Promise<void>;
+  onResolveAnomaly: (
+    zoneId: AnatomicalZoneId,
     note: string
-  ) => Promise<void>;
-  onResolveAnomaly: (zoneId: AnatomicalZoneId, note: string) => Promise<void>;
-  onTriggerScenario: (
-    scenario: 'solar_spike' | 'sans_fluid' | 'cardio_strain' | 'restore_nominal'
-  ) => Promise<void>;
+  ) => Promise<{ resolved: boolean; message: string } | void>;
+  onTriggerScenario: (scenario: SimulationScenarioType) => Promise<void>;
+  onSubmitSymptom?: (payload: {
+    symptomKey: string;
+    severity: number;
+    bodyPartId: BackendBodyPartId | null;
+  }) => Promise<void>;
+  onSubmitActis?: (dDimerNgMl: number) => Promise<void>;
+  onSubmitEva?: (startTimeIso: string, endTimeIso: string) => Promise<void>;
 }
 
 const MOOD_OPTIONS: AstronautMood[] = [
@@ -92,6 +138,9 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
   onReportSoreness,
   onResolveAnomaly,
   onTriggerScenario,
+  onSubmitSymptom,
+  onSubmitActis,
+  onSubmitEva,
 }) => {
   const [checklistTab, setChecklistTab] = useState<'today' | 'reports' | 'simulate'>('today');
   const [mobileTab, setMobileTab] = useState<'atlas' | 'checklist' | 'vitals' | 'action'>('atlas');
@@ -103,6 +152,12 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
   const [mood, setMood] = useState<AstronautMood>(activeAstronaut.mood);
   const [fatigue, setFatigue] = useState<number>(activeAstronaut.fatigue);
   const [stress, setStress] = useState<number>(activeAstronaut.stress);
+  const [exerciseMinutes, setExerciseMinutes] = useState<number>(
+    activeAstronaut.telemetry.exerciseMinutes ?? 60
+  );
+  const [fluidIntakeL, setFluidIntakeL] = useState<number>(
+    activeAstronaut.telemetry.fluidIntakeL ?? 2.4
+  );
   const [sorenessNote, setSorenessNote] = useState('');
   const [targetTimeInput, setTargetTimeInput] = useState<string>(() =>
     normalizeTargetTime(activeAstronaut.vitalsTracking?.targetTime)
@@ -113,6 +168,20 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
   const [simulating, setSimulating] = useState(false);
   const [simFeedback, setSimFeedback] = useState<string | null>(null);
   const [clockTick, setClockTick] = useState<Date>(() => new Date());
+
+  // Clinical actions state (Symptom check, ACTIS D-dimer, EVA log)
+  const [symptomKey, setSymptomKey] = useState<string>('headache');
+  const [symptomSeverity, setSymptomSeverity] = useState<number>(6);
+  const [symptomBodyPart, setSymptomBodyPart] = useState<string>('');
+  const [dDimerInput, setDDimerInput] = useState<string>(
+    activeAstronaut.telemetry.dDimerNgMl !== null &&
+      activeAstronaut.telemetry.dDimerNgMl !== undefined
+      ? String(activeAstronaut.telemetry.dDimerNgMl)
+      : '180'
+  );
+  const [evaDurationHours, setEvaDurationHours] = useState<number>(4);
+  const [clinicalBusy, setClinicalBusy] = useState(false);
+  const [clinicalFeedback, setClinicalFeedback] = useState<string | null>(null);
 
   const canEdit = activeAstronaut.ownerUid === currentUserUid || isAdmin;
 
@@ -132,12 +201,26 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
       setFatigue(checklist.fatigue);
       setStress(checklist.stress);
       setSorenessNote(checklist.sorenessNote ?? '');
+      setExerciseMinutes(
+        checklist.exerciseMinutes ?? activeAstronaut.telemetry.exerciseMinutes ?? 60
+      );
+      setFluidIntakeL(
+        checklist.fluidIntakeL ?? activeAstronaut.telemetry.fluidIntakeL ?? 2.4
+      );
     } else {
       setHabits({});
       setMood(activeAstronaut.mood);
       setFatigue(activeAstronaut.fatigue);
       setStress(activeAstronaut.stress);
       setSorenessNote('');
+      setExerciseMinutes(activeAstronaut.telemetry.exerciseMinutes ?? 60);
+      setFluidIntakeL(activeAstronaut.telemetry.fluidIntakeL ?? 2.4);
+    }
+    if (
+      activeAstronaut.telemetry.dDimerNgMl !== null &&
+      activeAstronaut.telemetry.dDimerNgMl !== undefined
+    ) {
+      setDDimerInput(String(activeAstronaut.telemetry.dDimerNgMl));
     }
   }, [
     checklist,
@@ -145,6 +228,9 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
     activeAstronaut.mood,
     activeAstronaut.fatigue,
     activeAstronaut.stress,
+    activeAstronaut.telemetry.exerciseMinutes,
+    activeAstronaut.telemetry.fluidIntakeL,
+    activeAstronaut.telemetry.dDimerNgMl,
   ]);
 
   // Auto-select first flagged zone when switching astronaut if an alert exists
@@ -193,6 +279,8 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
         fatigue,
         stress,
         sorenessNote,
+        exerciseMinutes,
+        fluidIntakeL,
         logReportNote: false,
         submitVitals: false,
       });
@@ -232,6 +320,8 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
         fatigue,
         stress,
         sorenessNote,
+        exerciseMinutes,
+        fluidIntakeL,
         logReportNote: true,
         submitVitals: true,
         targetTime: normalizeTargetTime(targetTimeInput),
@@ -257,18 +347,80 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
     }
   };
 
-  const handleScenarioClick = async (
-    scenario: 'solar_spike' | 'sans_fluid' | 'cardio_strain' | 'restore_nominal'
-  ) => {
+  const handleLogSymptom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || !onSubmitSymptom) return;
+    setClinicalBusy(true);
+    setClinicalFeedback(null);
+    try {
+      await onSubmitSymptom({
+        symptomKey,
+        severity: symptomSeverity,
+        bodyPartId: (symptomBodyPart || null) as BackendBodyPartId | null,
+      });
+      setClinicalFeedback(`Logged symptom '${symptomKey}' (${symptomSeverity}/10)`);
+      window.setTimeout(() => setClinicalFeedback(null), 4000);
+    } catch (err) {
+      setClinicalFeedback(err instanceof Error ? err.message : 'Failed to log symptom.');
+    } finally {
+      setClinicalBusy(false);
+    }
+  };
+
+  const handleLogActis = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || !onSubmitActis) return;
+    const val = Number(dDimerInput);
+    if (Number.isNaN(val) || val < 0) {
+      setClinicalFeedback('Enter a valid non-negative D-dimer value (ng/mL).');
+      return;
+    }
+    setClinicalBusy(true);
+    setClinicalFeedback(null);
+    try {
+      await onSubmitActis(val);
+      setClinicalFeedback(`Logged ACTIS D-dimer: ${val} ng/mL`);
+      window.setTimeout(() => setClinicalFeedback(null), 4000);
+    } catch (err) {
+      setClinicalFeedback(err instanceof Error ? err.message : 'Failed to log ACTIS result.');
+    } finally {
+      setClinicalBusy(false);
+    }
+  };
+
+  const handleLogEva = async () => {
+    if (!canEdit || !onSubmitEva) return;
+    setClinicalBusy(true);
+    setClinicalFeedback(null);
+    try {
+      const endMs = Date.now();
+      const startMs = endMs - Math.max(1, evaDurationHours) * 3600 * 1000;
+      await onSubmitEva(new Date(startMs).toISOString(), new Date(endMs).toISOString());
+      setClinicalFeedback(`Logged ${evaDurationHours}h EVA spacewalk event`);
+      window.setTimeout(() => setClinicalFeedback(null), 4000);
+    } catch (err) {
+      setClinicalFeedback(err instanceof Error ? err.message : 'Failed to log EVA event.');
+    } finally {
+      setClinicalBusy(false);
+    }
+  };
+
+  const handleScenarioClick = async (scenario: SimulationScenarioType) => {
     if (!canEdit) return;
     setSimulating(true);
     setSimFeedback(null);
     try {
       await onTriggerScenario(scenario);
       if (scenario === 'solar_spike') setSelectedZoneId('abdominal_metabolic');
-      else if (scenario === 'sans_fluid') setSelectedZoneId('cranial_ocular');
+      else if (scenario === 'cabin_co2_rise' || scenario === 'sans_fluid')
+        setSelectedZoneId('cranial_ocular');
       else if (scenario === 'cardio_strain') setSelectedZoneId('cardiopulmonary');
       else setSelectedZoneId(null);
+      setSimFeedback(
+        scenario === 'restore_nominal'
+          ? 'Database reset to fresh nominal seed baseline.'
+          : `Ingested 24h (12 x 2h) simulated telemetry for ${scenario}.`
+      );
     } catch (err) {
       setSimFeedback(err instanceof Error ? err.message : 'Simulation update failed.');
     } finally {
@@ -308,7 +460,7 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
     }
   };
 
-  /* Top-Left Window: Checklist Today (Fatigue/Stress, Mood, Vitals, Blueprint Habits, Reports, Simulator) */
+  /* Top-Left Window: Checklist Today (Fatigue/Stress, Mood, Exercise/Fluid, Clinical Actions, Blueprint Habits, Reports, Simulator) */
   const checklistPanel = (
     <section
       aria-label="Checklist Today"
@@ -493,7 +645,7 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                 )}
             </div>
 
-            {/* Subjective Status: Fatigue / Stress, Mood, Autonomic Baseline */}
+            {/* Subjective Status: Fatigue / Stress, Mood, Exercise & Fluid Intake */}
             <form onSubmit={handleSubmitCheckIn} className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -528,6 +680,48 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                     disabled={!canEdit}
                     onChange={(e) => setStress(Number(e.target.value))}
                     className="w-full h-6 sm:h-auto accent-[#5B4CE0] cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Exercise Minutes & Fluid Intake L */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="checklist-exercise-min"
+                    className="block text-[11px] font-semibold text-[#1E2433] mb-1"
+                  >
+                    Exercise (min)
+                  </label>
+                  <input
+                    id="checklist-exercise-min"
+                    type="number"
+                    min={0}
+                    max={600}
+                    step={5}
+                    value={exerciseMinutes}
+                    disabled={!canEdit}
+                    onChange={(e) => setExerciseMinutes(Number(e.target.value))}
+                    className="w-full font-mono text-xs px-2 py-1 rounded border-[1.5px] border-[#1E2433] bg-white text-[#1E2433]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="checklist-fluid-l"
+                    className="block text-[11px] font-semibold text-[#1E2433] mb-1"
+                  >
+                    Fluid Intake (L)
+                  </label>
+                  <input
+                    id="checklist-fluid-l"
+                    type="number"
+                    min={0}
+                    max={15}
+                    step={0.1}
+                    value={fluidIntakeL}
+                    disabled={!canEdit}
+                    onChange={(e) => setFluidIntakeL(Number(e.target.value))}
+                    className="w-full font-mono text-xs px-2 py-1 rounded border-[1.5px] border-[#1E2433] bg-white text-[#1E2433]"
                   />
                 </div>
               </div>
@@ -578,7 +772,7 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                     >
                       {savingChecklist
                         ? 'Syncing...'
-                        : rewardPreview.alreadySubmittedToday
+                        : activeAstronaut.loggedInToday
                           ? 'Update Daily Vitals'
                           : 'Submit Daily Vitals'}
                     </button>
@@ -591,6 +785,138 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                 )}
               </div>
             </form>
+
+            {/* Clinical Inputs: Symptom Check ("How are you feeling?"), ACTIS D-Dimer, EVA Log */}
+            {canEdit && (onSubmitSymptom || onSubmitActis || onSubmitEva) && (
+              <div className="pt-3 border-t-[1.5px] border-[#1E2433]/15 space-y-2.5">
+                <div className="text-[11px] font-bold text-[#1E2433]">
+                  Clinical &amp; EVA Log
+                </div>
+
+                {onSubmitSymptom && (
+                  <form
+                    onSubmit={handleLogSymptom}
+                    className="p-2.5 rounded-md bg-[#FAF8FC] border-[1.5px] border-[#1E2433] space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-[#1E2433]">
+                        How are you feeling? (Symptom)
+                      </span>
+                      <span className="font-mono font-bold text-[#5B4CE0]">
+                        {symptomSeverity}/10
+                      </span>
+                    </div>
+                    <select
+                      aria-label="Symptom Type"
+                      value={symptomKey}
+                      onChange={(e) => setSymptomKey(e.target.value)}
+                      className="w-full rounded border border-[#1E2433] bg-white px-2 py-1 text-[11px] font-medium text-[#1E2433]"
+                    >
+                      {SYMPTOM_OPTIONS.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="grid grid-cols-2 gap-2 items-center">
+                      <select
+                        aria-label="Symptom Body Part"
+                        value={symptomBodyPart}
+                        onChange={(e) => setSymptomBodyPart(e.target.value)}
+                        className="rounded border border-[#1E2433] bg-white px-2 py-1 text-[11px] text-[#1E2433]"
+                      >
+                        <option value="">Any / Systemic</option>
+                        {BODY_PART_OPTIONS.map((bp) => (
+                          <option key={bp.id} value={bp.id}>
+                            {bp.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="range"
+                        min={1}
+                        max={10}
+                        value={symptomSeverity}
+                        onChange={(e) => setSymptomSeverity(Number(e.target.value))}
+                        className="w-full accent-[#5B4CE0]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={clinicalBusy}
+                      className="retro-btn w-full py-1 px-2.5 rounded bg-[#FDE68A] text-[11px] font-semibold text-[#1E2433]"
+                    >
+                      Log Symptom Check
+                    </button>
+                  </form>
+                )}
+
+                {onSubmitActis && (
+                  <form
+                    onSubmit={handleLogActis}
+                    className="p-2.5 rounded-md bg-[#FAF8FC] border-[1.5px] border-[#1E2433] space-y-2"
+                  >
+                    <label
+                      htmlFor="actis-ddimer-input"
+                      className="block text-[11px] font-semibold text-[#1E2433]"
+                    >
+                      ACTIS Blood Test · D-dimer (ng/mL)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="actis-ddimer-input"
+                        type="number"
+                        min={0}
+                        max={5000}
+                        step={10}
+                        value={dDimerInput}
+                        onChange={(e) => setDDimerInput(e.target.value)}
+                        className="flex-1 font-mono text-xs px-2 py-1 rounded border border-[#1E2433] bg-white text-[#1E2433]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={clinicalBusy}
+                        className="retro-btn py-1 px-2.5 rounded bg-[#BAE6FD] text-[11px] font-semibold text-[#1E2433] whitespace-nowrap"
+                      >
+                        Log ACTIS
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {onSubmitEva && (
+                  <div className="p-2.5 rounded-md bg-[#FAF8FC] border-[1.5px] border-[#1E2433] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-[#1E2433]">EVA Spacewalk</span>
+                      <input
+                        aria-label="EVA Duration Hours"
+                        type="number"
+                        min={1}
+                        max={12}
+                        value={evaDurationHours}
+                        onChange={(e) => setEvaDurationHours(Number(e.target.value))}
+                        className="w-12 font-mono text-xs px-1.5 py-0.5 rounded border border-[#1E2433] bg-white text-[#1E2433]"
+                      />
+                      <span className="text-[#475569]">hrs</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={clinicalBusy}
+                      onClick={handleLogEva}
+                      className="retro-btn py-1 px-2.5 rounded bg-[#DDD6FE] text-[11px] font-semibold text-[#1E2433] whitespace-nowrap"
+                    >
+                      Log EVA Event
+                    </button>
+                  </div>
+                )}
+
+                {clinicalFeedback && (
+                  <div className="text-[11px] font-semibold text-[#5B4CE0]">
+                    {clinicalFeedback}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Blueprint Longevity Habits */}
             <div className="pt-3 border-t-[1.5px] border-[#1E2433]/15 space-y-2">
@@ -686,7 +1012,7 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
         {checklistTab === 'simulate' && (
           <div className="space-y-3">
             <p className="text-[11px] text-[#475569]">
-              Trigger orbital sensor anomalies to preview live 3D caution/critical highlighting and NASA actions.
+              Ingest a full 24-hour window (12 readings × 2h) of orbital telemetry to preview live 3D caution/critical highlighting and NASA actions.
             </p>
             {canEdit ? (
               <>
@@ -694,10 +1020,10 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                   <button
                     type="button"
                     disabled={simulating}
-                    onClick={() => handleScenarioClick('sans_fluid')}
+                    onClick={() => handleScenarioClick('cabin_co2_rise')}
                     className="retro-btn min-h-[44px] sm:min-h-0 px-3 py-2 rounded-md bg-[#FEF3C7] text-[#1E2433] text-xs font-semibold text-left"
                   >
-                    ▲ SANS Fluid Shift (Cranial &amp; Ocular)
+                    ▲ Cabin CO2 Rise (&gt;4.0 mmHg · Cranial &amp; Lungs)
                   </button>
                   <button
                     type="button"
@@ -705,7 +1031,7 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                     onClick={() => handleScenarioClick('solar_spike')}
                     className="retro-btn min-h-[44px] sm:min-h-0 px-3 py-2 rounded-md bg-[#FFE4E6] text-[#1E2433] text-xs font-semibold text-left"
                   >
-                    ✖ Solar Flux Spike (Abdominal &amp; Radiation)
+                    ✖ Solar Flux Spike (&gt;2.0 mSv/d · Radiation SPE)
                   </button>
                   <button
                     type="button"
@@ -713,7 +1039,7 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                     onClick={() => handleScenarioClick('cardio_strain')}
                     className="retro-btn min-h-[44px] sm:min-h-0 px-3 py-2 rounded-md bg-[#FFE4E6] text-[#1E2433] text-xs font-semibold text-left"
                   >
-                    ✖ Oura HRV Drop (Cardiopulmonary)
+                    ✖ Oura HRV Drop &amp; RHR Strain (Cardiopulmonary)
                   </button>
                   <button
                     type="button"
@@ -721,13 +1047,13 @@ export const AstronautWorkspace: React.FC<AstronautWorkspaceProps> = ({
                     onClick={() => handleScenarioClick('restore_nominal')}
                     className="retro-btn min-h-[44px] sm:min-h-0 px-3 py-2 rounded-md bg-[#D1FAE5] text-[#1E2433] text-xs font-semibold text-left"
                   >
-                    ● Restore All Nominal
+                    ● Restore All Nominal (Reset Demo)
                   </button>
                 </div>
 
                 <div className="pt-3 border-t-[1.5px] border-[#1E2433]/15 space-y-2">
                   <div className="text-[11px] font-bold text-[#1E2433]">
-                    Vitals Streak &amp; Points Testing
+                    Vitals Streak &amp; Points Testing (LocalStorage)
                   </div>
                   <p className="text-[10px] text-[#475569] leading-snug">
                     Advance the mission calendar by 1 day to test multi-day streak growth (+20 → +22 → +24 → +30) or simulate a missed day.

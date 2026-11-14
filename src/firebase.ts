@@ -9,6 +9,17 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
+export function isDemoModeEnabled(): boolean {
+  const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const fromVite = metaEnv?.DEMO_MODE ?? metaEnv?.VITE_DEMO_MODE;
+  const fromNode =
+    typeof process !== 'undefined' && process.env
+      ? process.env.DEMO_MODE ?? process.env.VITE_DEMO_MODE
+      : undefined;
+  const raw = String(fromVite ?? fromNode ?? 'true').trim().toLowerCase();
+  return raw !== 'false' && raw !== '0';
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -62,6 +73,7 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (isDemoModeEnabled()) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -71,4 +83,6 @@ async function testConnection() {
   }
 }
 
-void testConnection();
+if (!isDemoModeEnabled()) {
+  void testConnection();
+}

@@ -11,6 +11,24 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = process.env.NODE_ENV === 'production' ? Number(process.env.PORT || 3000) : 3000;
+const BACKEND_URL = process.env.BACKEND_URL || 'http://127.0.0.1:3001';
+
+const BACKEND_API_PREFIXES = [
+  '/api/astronaut',
+  '/api/fleet',
+  '/api/spacecraft',
+  '/api/crew',
+  '/api/ingest',
+  '/api/admin',
+  '/api/health-check',
+];
+
+function shouldProxyToBackend(urlPath: string): boolean {
+  const cleanPath = urlPath.split('?')[0];
+  return BACKEND_API_PREFIXES.some(
+    (prefix) => cleanPath === prefix || cleanPath.startsWith(`${prefix}/`)
+  );
+}
 
 const ai = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -43,7 +61,7 @@ interface GuidanceRequestBody {
     deepRemHours: number;
     radiationDailyMsv: number;
     radiationCumulativeMsv: number;
-    cabinO2Pct: number;
+    cabinO2Pct: number | null;
     cabinCo2MmHg: number;
     skinTempDeltaC: number;
   };
@@ -55,6 +73,40 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'halo-orbital-medical-api' });
+  });
+
+  // Forward only the approved backend API paths to the SQLite backend on port 3001
+  app.use(async (req, res, next) => {
+    if (!shouldProxyToBackend(req.originalUrl)) {
+      next();
+      return;
+    }
+
+    try {
+      const targetUrl = `${BACKEND_URL}${req.originalUrl}`;
+      const isBodyMethod = req.method !== 'GET' && req.method !== 'HEAD';
+      const upstream = await fetch(targetUrl, {
+        method: req.method,
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: isBodyMethod && req.body ? JSON.stringify(req.body) : undefined,
+      });
+
+      const text = await upstream.text();
+      res.status(upstream.status);
+      const contentType = upstream.headers.get('content-type');
+      if (contentType) {
+        res.setHeader('Content-Type', contentType);
+      }
+      res.send(text);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Backend API unreachable';
+      res.status(502).json({
+        ok: false,
+        error: `Failed to reach ASTRO-VITAL backend at ${BACKEND_URL}: ${message}`,
+      });
+    }
   });
 
   app.post('/api/medical-guidance', async (req, res) => {
@@ -78,7 +130,7 @@ async function startServer() {
       `Selected Anatomical Zone: ${body.zoneLabel} (${body.zoneId}) — Current Status: ${body.zoneStatus.toUpperCase()}.`,
       `Sensor/System Context: ${body.issueSummary}`,
       body.reportedSoreness ? `Astronaut Self-Reported Soreness/Pain: ${body.reportedSoreness}` : '',
-      `Oura Ring & Spacecraft Telemetry: HR ${body.telemetry.heartRateBpm} bpm, HRV ${body.telemetry.hrvMs} ms, RHR ${body.telemetry.restingHrBpm} bpm, Sleep Score ${body.telemetry.sleepScore}/100 (${body.telemetry.deepRemHours}h Deep+REM), Skin Temp Delta ${body.telemetry.skinTempDeltaC > 0 ? '+' : ''}${body.telemetry.skinTempDeltaC}°C, Radiation ${body.telemetry.radiationDailyMsv} mSv/day (${body.telemetry.radiationCumulativeMsv} mSv cumulative), Cabin O2 ${body.telemetry.cabinO2Pct}%, Cabin CO2 ${body.telemetry.cabinCo2MmHg} mmHg.`,
+      `Oura Ring & Spacecraft Telemetry: Resting HR ${body.telemetry.restingHrBpm} bpm, HRV ${body.telemetry.hrvMs} ms, Sleep Efficiency ${body.telemetry.sleepScore}% (${body.telemetry.deepRemHours}h Deep+REM), Body Temp ${body.telemetry.skinTempDeltaC}°C, Radiation ${body.telemetry.radiationDailyMsv} mSv/day (${body.telemetry.radiationCumulativeMsv} mSv cumulative), Cabin O2 ${body.telemetry.cabinO2Pct ?? 'N/A'}, Cabin CO2 ${body.telemetry.cabinCo2MmHg} mmHg.`,
       `Subjective & Blueprint State: Mood=${body.mood}, Fatigue=${body.fatigue}/10, Stress=${body.stress}/10, Daily Blueprint Protocol Compliance=${body.checklistCompletionPct}%.`,
       `Provide concise, medically grounded NASA spaceflight countermeasure guidance integrated with Blueprint longevity actions (sleep/HRV recovery, targeted supplementation, ARED load adjustment, or radiation mitigation). Keep every field direct, clinical, and actionable.`,
     ]

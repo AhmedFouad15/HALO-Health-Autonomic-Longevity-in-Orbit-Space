@@ -7,6 +7,26 @@ export type AnatomicalZoneId =
   | 'upper_limbs'
   | 'lower_limbs';
 
+export type BackendBodyPartId =
+  | 'head'
+  | 'brain'
+  | 'eyes'
+  | 'neck'
+  | 'heart'
+  | 'lungs'
+  | 'chest'
+  | 'abdomen'
+  | 'spine'
+  | 'lower_back'
+  | 'pelvis'
+  | 'left_shoulder'
+  | 'right_shoulder'
+  | 'left_knee'
+  | 'right_knee'
+  | 'legs';
+
+export type BackendColorStatus = 'green' | 'yellow' | 'red';
+
 export type ZoneSeverity = 'nominal' | 'caution' | 'critical';
 
 export type AstronautMood =
@@ -18,12 +38,40 @@ export type AstronautMood =
 
 export type WorkspaceView = 'astronaut' | 'command';
 
+export interface BackendConditionMatch {
+  conditionId: string;
+  name: string;
+  severity: 'yellow' | 'red';
+  stage: string;
+  confidence: 'high' | 'medium' | 'low';
+  evidenceLevel: 'general_nasa_hazard_page' | 'unsourced_pasted_document' | string;
+  evidenceUsed: string[];
+  evidenceMissing: string[];
+  guidanceSteps: string[];
+  flightSurgeonReference?: string;
+  sourceUrl?: string;
+  verify?: boolean;
+}
+
+export interface BackendBodyPartDetail {
+  id: BackendBodyPartId;
+  label: string;
+  status: BackendColorStatus;
+  severity: ZoneSeverity;
+  reasons: string[];
+  primaryAdvice: string;
+  conditions: BackendConditionMatch[];
+}
+
 export interface ZoneStatus {
   severity: ZoneSeverity;
   reason: string;
   sorenessReported?: boolean;
   sorenessScore?: number;
   updatedAtIso?: string;
+  primaryAdvice?: string;
+  conditions?: BackendConditionMatch[];
+  parts?: BackendBodyPartDetail[];
 }
 
 export interface AstronautTelemetry {
@@ -35,10 +83,19 @@ export interface AstronautTelemetry {
   readinessScore: number;
   radiationDailyMsv: number;
   radiationCumulativeMsv: number;
-  cabinO2Pct: number;
+  cabinO2Pct: number | null;
   cabinCo2MmHg: number;
   skinTempDeltaC: number;
   aredLoadPct: number;
+  // Honest backend fields
+  spo2Pct?: number | null;
+  bodyTempC?: number | null;
+  sleepDurationHours?: number | null;
+  deepSleepPct?: number | null;
+  remSleepPct?: number | null;
+  exerciseMinutes?: number | null;
+  fluidIntakeL?: number | null;
+  dDimerNgMl?: number | null;
 }
 
 export interface SpacecraftRecord {
@@ -49,6 +106,15 @@ export interface SpacecraftRecord {
   shieldRating: string;
   activeCrewCount: number;
   createdByUid: string;
+  missionStartDate?: string;
+  loggedInToday?: number;
+  averageScore?: number;
+  activeAlertCounts?: {
+    yellow: number;
+    red: number;
+    total: number;
+  };
+  spacecraftConditions?: BackendConditionMatch[];
 }
 
 export type VitalsOutcome = 'pending' | 'on_time' | 'delayed_1h' | 'late' | 'missed';
@@ -81,6 +147,16 @@ export interface AstronautRecord {
   telemetry: AstronautTelemetry;
   zoneStatuses: Record<AnatomicalZoneId, ZoneStatus>;
   vitalsTracking?: VitalsTracking;
+  // Backend score & mission metadata
+  uncappedScore?: number;
+  diagnosisPenalty?: number;
+  capApplied?: string | null;
+  scoreConfidence?: number;
+  missionDay?: number;
+  elapsedTime?: string;
+  currentUtcDate?: string;
+  activeAlertsCount?: number;
+  bodyParts?: BackendBodyPartDetail[];
 }
 
 export interface DailyChecklistRecord {
@@ -94,6 +170,8 @@ export interface DailyChecklistRecord {
   habits: Record<string, boolean>;
   completedCount: number;
   totalCount: number;
+  exerciseMinutes?: number | null;
+  fluidIntakeL?: number | null;
 }
 
 export type ReportCategory =
@@ -114,6 +192,7 @@ export interface MedicalReportRecord {
   detail: string;
   status: 'open' | 'resolved' | 'logged';
   createdAtMs: number;
+  backendType?: 'note' | 'problem_active' | 'problem_resolved' | 'checklist_complete';
 }
 
 export interface GeminiGuidanceResult {
@@ -122,4 +201,10 @@ export interface GeminiGuidanceResult {
   nasaCountermeasures: string[];
   blueprintLongevityAction: string;
   escalationLevel: string;
+}
+
+export interface BackendConnectionState {
+  status: 'connected' | 'unreachable';
+  message: string | null;
+  lastSuccessAtMs: number | null;
 }

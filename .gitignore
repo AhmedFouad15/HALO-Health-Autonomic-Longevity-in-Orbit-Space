@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+*.db
+backend/database/*.db
+.vs/
+.vscode/
